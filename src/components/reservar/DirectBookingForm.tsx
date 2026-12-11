@@ -32,8 +32,8 @@ export function DirectBookingForm({ initialDome }: { initialDome?: string }) {
   const [dome, setDome] = useState(validDome ? initialDome! : "");
   const [checkIn, setCheckIn] = useState("");
   const [checkOut, setCheckOut] = useState("");
-  const [availability, setAvailability] = useState<AvailabilityResponse | null>(null);
-  const [pricing, setPricing] = useState<Pricing | null>(null);
+  const [availabilityResult, setAvailabilityResult] = useState<{ dome: string; value: AvailabilityResponse } | null>(null);
+  const [pricing, setPricing] = useState<Pricing | null>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [testSecret, setTestSecret] = useState("");
@@ -47,6 +47,7 @@ export function DirectBookingForm({ initialDome }: { initialDome?: string }) {
   }, []);
 
   const activeDome = resolveBookingDome(dome, pricing?.perNight);
+  const availability = availabilityResult?.dome === activeDome ? availabilityResult.value : null;
   const quote = useNightlyPricing(activeDome, checkIn, checkOut, refreshVersion);
 
   useEffect(() => {
@@ -61,9 +62,9 @@ export function DirectBookingForm({ initialDome }: { initialDome?: string }) {
         const response = await fetch(`/api/availability/${activeDome}`, { cache: "no-store", signal: controller.signal });
         if (!response.ok) throw new Error("Availability failed");
         const value = await response.json() as AvailabilityResponse;
-        if (live) setAvailability(value);
+        if (live) setAvailabilityResult({ dome: activeDome, value });
       } catch {
-        if (live) setAvailability({ status: "error", blocked: [], checkedAt: null });
+        if (live) setAvailabilityResult({ dome: activeDome, value: { status: "error", blocked: [], checkedAt: null } });
       } finally { inFlight = false; }
     }
     refresh();
@@ -140,7 +141,7 @@ export function DirectBookingForm({ initialDome }: { initialDome?: string }) {
   return <form onSubmit={submit} className="space-y-6">
     <label className="block text-sm font-medium text-ink">{t("Domo seleccionado")}
       <select required value={dome || activeDome} disabled={busy} onChange={(event) => {
-        setDome(event.target.value); setCheckIn(""); setCheckOut(""); setAvailability(null); setError("");
+        setDome(event.target.value); setCheckIn(""); setCheckOut(""); setAvailabilityResult(null); setError("");
         const capacity = domes.find((item) => item.slug === event.target.value)?.capacity ?? 1;
         setGuests((count) => Math.min(Math.max(count, 1), capacity));
       }} className={field}>
@@ -148,6 +149,7 @@ export function DirectBookingForm({ initialDome }: { initialDome?: string }) {
         {domes.map((item) => <option key={item.slug} value={item.slug} disabled={!((pricing?.perNight[item.slug] ?? 0) > 0)}>{t(item.name)}</option>)}
       </select>
     </label>
+    {pricing === null ? <p role="status" className="text-sm text-muted">No se pudieron consultar las tarifas. Las reservas en línea están deshabilitadas temporalmente.</p> : null}
     {dome && pricing && !activeDome ? <p role="status" className="text-sm text-muted">Las reservas en línea del domo seleccionado no están disponibles actualmente. Puedes elegir otro alojamiento en el selector.</p> : null}
     {activeDome ? <AvailabilityCalendar availability={availability} checkIn={checkIn} checkOut={checkOut}
       month={month} onMonthChange={setMonth}

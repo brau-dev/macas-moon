@@ -144,8 +144,8 @@ de origen desconocido. La 0010 no recupera identidades de enlaces ya eliminados.
 5. Verificar en Netlify si el proyecto está activo; si sigue pausado, reactivarlo
    cuando el propietario decida probar. Un 404 aislado no explica su causa.
 6. Ejecutar `npm run check:published` y revisar las pruebas de aceptación de la
-   [guía del proyecto](README.md). Comprueba precios e iCal mediante lecturas públicas;
-   no comprueba pagos ni correo. Si falla, diagnosticar antes de hacer otra compra.
+   [guía del proyecto](README.md). Consulta el formulario de administración, la
+   disponibilidad, los precios y las exportaciones iCal mediante lecturas públicas.
 
 La función programada llama a la ruta privada de conciliación cada 5 minutos.
 Si la ruta comprueba que no queda trabajo, guarda una marca de hasta una hora
@@ -159,6 +159,30 @@ Comparar las unidades de cómputo durante un período similar tras publicar. Los
 calendarios externos y las consultas de visitantes también pueden despertar la base.
 Consultar el panel no cierra enlaces. La importación iCal usa caché por instancia
 y al reservar se fuerza una lectura nueva.
+
+## Si el acceso o la reserva aparecen deshabilitados
+
+En **Project configuration → Environment variables**, elegir el proyecto y el
+contexto del deploy afectado. Para `macasmoonglampings.com`, usar **Production**.
+
+- Si el formulario de administración muestra «El acceso administrativo no está
+  disponible», revisar `ADMIN_USERNAME` y `ADMIN_PASSWORD_HASH` en **Functions**.
+  Al editar el hash directamente en Netlify, pegar desde `scrypt:` hasta el final
+  en el campo del valor. El registro de Functions indica cuál de las dos variables
+  falta o tiene formato inválido.
+- Si el selector de reserva aparece deshabilitado, revisar `BOOKING_ENABLED=true`,
+  `BOOKING_ACTIVE_DOMES`, `BOOKING_CURRENCY` y las tarifas en **Functions**. Cada
+  domo necesita su propia tarifa para aparecer en el selector.
+- Si el calendario indica que no pudo verificar las fechas, revisar las cuatro
+  variables privadas `ICAL_DOMO_*` en **Functions**. Cada variable debe apuntar al
+  calendario que exporta el anuncio de ese domo en Airbnb o Expedia. Los iCal que
+  publica la web tienen el sentido opuesto y se importan en esas plataformas.
+
+Tras guardar los cambios en Netlify, publicar un nuevo deploy y ejecutar
+`npm run check:published`. Con `.env.netlify`, la prueba también compara los valores
+públicos con ese archivo. Sin el archivo, consulta el dominio de producción y
+comprueba ambos domos. Se puede indicar otro dominio HTTPS con
+`npm run check:published -- https://macasmoon-reservas-testing.netlify.app`.
 
 ## Preparación de cobros reales
 

@@ -1,67 +1,103 @@
 import { readFileSync } from "node:fs";
 import { parseBookingEnv, validateBookingEnv, comparePublishedPricing, validPublishedNightPrice } from "./booking-env.mjs";
 
-// Public GETs only: pricing and each active dome's export. The exports read the
-// database but do not create/change bookings or query private guest endpoints.
+const domes = ["domo-amplio", "domo-romantico"];
+
+async function check(target, path, label, inspect) {
+  let problem;
+  try {
+    const response = await fetch(new URL(path, target), {
+      cache: "no-store", redirect: "error", signal: AbortSignal.timeout(15_000),
+    });
+    problem = response.ok ? await inspect(response) : `HTTP ${response.status}`;
+  } catch {
+    problem = "No se pudo consultar o interpretar la respuesta.";
+  }
+  if (problem) {
+    console.error(`${label}: ${problem}`);
+    process.exitCode = 1;
+  } else {
+    console.log(`${label}: comprobación correcta.`);
+  }
+}
+
 async function main() {
-  const parsed = parseBookingEnv(readFileSync(".env.netlify", "utf8"));
-  const errors = [...parsed.errors, ...validateBookingEnv(parsed.values).errors];
-  if (errors.length) throw new Error("Primero corrige la configuración local con npm run check:netlify-env.");
-  const target = new URL(process.argv[2] ?? (parsed.values.get("TILOPAY_EXPECTED_ENVIRONMENT") === "Production"
-    ? "https://macasmoonglampings.com" : "https://macasmoon-reservas-testing.netlify.app"));
-  if (target.protocol !== "https:" || target.username || target.password || target.port ||
+  let values;
+  let active = domes;
+  try {
+    const parsed = parseBookingEnv(readFileSync(".env.netlify", "utf8"));
+    const config = validateBookingEnv(parsed.values);
+    if (parsed.errors.length || config.errors.length) return "Primero corrige .env.netlify con npm run check:netlify-env.";
+    values = parsed.values;
+    active = config.active;
+  } catch (error) {
+    if (error.code !== "ENOENT") return "No se pudo leer .env.netlify.";
+  }
+
+  const defaultSite = !values || values.get("TILOPAY_EXPECTED_ENVIRONMENT") === "Production"
+    ? "https://macasmoonglampings.com" : "https://macasmoon-reservas-testing.netlify.app";
+  const target = URL.parse(process.argv[2] ?? defaultSite);
+  if (!target || target.protocol !== "https:" || target.username || target.password || target.port ||
       target.search || target.hash || target.pathname !== "/") {
-    throw new Error("Indica solo la dirección HTTPS pública del sitio, sin rutas ni parámetros.");
+    return "Indica solo la dirección HTTPS pública del sitio, sin rutas ni parámetros.";
   }
-  const response = await fetch(new URL("/api/pricing", target), {
-    cache: "no-store", redirect: "error", signal: AbortSignal.timeout(10_000),
+
+  const priceKeys = { "domo-amplio": "PRICE_DOMO_AMPLIO_CENTS", "domo-romantico": "PRICE_DOMO_ROMANTICO_CENTS" };
+  let expectedPrices = values;
+  await check(target, "/api/pricing", "Tarifas de reserva", async (response) => {
+    const pricing = await response.json();
+    if (values) return comparePublishedPricing(values, pricing).join(" ");
+    if (!/^[A-Z]{3}$/.test(pricing?.currency ?? "") || !active.every((dome) =>
+      Number.isSafeInteger(pricing.perNight?.[dome]) && pricing.perNight[dome] > 0)) {
+      return "Verifica BOOKING_ENABLED, BOOKING_CURRENCY, BOOKING_ACTIVE_DOMES y las tarifas de ambos domos.";
+    }
+    expectedPrices = new Map([["BOOKING_CURRENCY", pricing.currency],
+      ...active.map((dome) => [priceKeys[dome], String(pricing.perNight[dome])])]);
   });
-  if (!response.ok) throw new Error(`El sitio no publica tarifas disponibles (HTTP ${response.status}).` +
-    (response.status === 404 ? " Si el proyecto está pausado, reactívalo cuando estés listo para publicar; esta respuesta no demuestra un error de variables." : ""));
-  const differences = comparePublishedPricing(parsed.values, await response.json());
-  if (differences.length) {
-    for (const difference of differences) console.error("- " + difference);
-    throw new Error("Actualiza las variables en Netlify y publica el deploy correcto. Un push no importa .env.netlify.");
-  }
-  console.log("Los domos habilitados, la moneda y los precios publicados coinciden con .env.netlify.");
+  await check(target, "/admin/login", "Acceso administrativo", async (response) => {
+    const html = await response.text();
+    if (html.includes("El acceso administrativo no está disponible")) {
+      return "Revisa ADMIN_USERNAME y ADMIN_PASSWORD_HASH en el alcance Functions del contexto publicado.";
+    }
+    if (!html.includes('name="username"') || !html.includes('name="password"')) return "Falta el formulario de acceso.";
+  });
+
   const day = new Date(new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Costa_Rica" }).format(new Date()) + "T12:00:00Z");
   day.setUTCDate(day.getUTCDate() + 1);
   const start = day.toISOString().slice(0, 10);
   day.setUTCDate(day.getUTCDate() + 1);
   const end = day.toISOString().slice(0, 10);
-  for (const dome of validateBookingEnv(parsed.values).active) {
-    const prices = await fetch(new URL(`/api/pricing/${dome}?${new URLSearchParams({ start, end })}`, target), {
-      cache: "no-store", redirect: "error", signal: AbortSignal.timeout(15_000),
+  for (const dome of active) {
+    await check(target, `/api/availability/${dome}`, `Disponibilidad ${dome}`, async (response) => {
+      const availability = await response.json();
+      if (availability?.status !== "ready" || !Array.isArray(availability.blocked)) {
+        return "Disponibilidad incompleta. Revisa los calendarios iCal de entrada de Airbnb y Expedia en Functions.";
+      }
     });
-    if (!prices.ok) throw new Error(`Precios ${dome}: HTTP ${prices.status}. Revisa el deploy y la migración 0007.`);
-    if (!validPublishedNightPrice(parsed.values, dome, start, end, await prices.json())) {
-      throw new Error(`Precios ${dome}: la tarifa por fecha no es válida o no coincide con la configuración.`);
-    }
-    console.log(`Precios ${dome}: tarifa por fecha disponible; no se creó ninguna reserva.`);
-  }
-  for (const dome of ["domo-amplio", "domo-romantico"]) {
-    const calendar = await fetch(new URL(`/api/calendar/${dome}/calendar.ics`, target), {
-      cache: "no-store", redirect: "error", signal: AbortSignal.timeout(15_000),
+    await check(target, `/api/pricing/${dome}?${new URLSearchParams({ start, end })}`, `Precios por fecha ${dome}`, async (response) => {
+      const quote = await response.json();
+      if (!expectedPrices || !validPublishedNightPrice(expectedPrices, dome, start, end, quote)) {
+        return "No se pudo comprobar la cotización contra las tarifas base.";
+      }
     });
-    if (!calendar.ok) throw new Error(`Calendario ${dome}: HTTP ${calendar.status}. Airbnb y Expedia necesitan una respuesta 200.`);
-    if (!(calendar.headers.get("content-type") ?? "").toLowerCase().startsWith("text/calendar")) {
-      throw new Error(`Calendario ${dome}: no responde como text/calendar. Revisa que no haya protección de acceso en el proyecto.`);
-    }
-    const text = await calendar.text();
-    if (text.length > 2_000_000 || !text.startsWith("BEGIN:VCALENDAR\r\n") || !text.endsWith("END:VCALENDAR\r\n")) {
-      throw new Error(`Calendario ${dome}: no devuelve el archivo iCal esperado.`);
-    }
-    console.log(`Calendario ${dome}: HTTP 200, archivo iCal disponible sin iniciar sesión.`);
   }
-  console.log("Esto no verifica pagos, correos ni la importación en cada plataforma; no se modificó ninguna reserva.");
+  for (const dome of domes) {
+    await check(target, `/api/calendar/${dome}/calendar.ics`, `Exportación iCal ${dome}`, async (response) => {
+      if (!(response.headers.get("content-type") ?? "").toLowerCase().startsWith("text/calendar")) {
+        return "El sitio no responde con text/calendar.";
+      }
+      const text = await response.text();
+      if (text.length > 2_000_000 || !text.startsWith("BEGIN:VCALENDAR\r\n") || !text.endsWith("END:VCALENDAR\r\n")) {
+        return "El sitio no devuelve un archivo iCal válido.";
+      }
+    });
+  }
+  if (!values) console.log("La comprobación usa las tarifas publicadas como referencia cuando falta .env.netlify.");
+  console.log("La prueba consulta rutas públicas. Para validar el acceso, inicia sesión con la cuenta de administrador.");
 }
 
-try { await main(); }
-catch (error) {
-  // Do not print raw network/JSON errors, response bodies or private URLs.
-  const safe = error instanceof Error && (error.message.startsWith("Primero corrige") ||
-    error.message.startsWith("Indica solo") || error.message.startsWith("El sitio no publica") ||
-    error.message.startsWith("Actualiza las variables") || /^(Calendario|Precios) domo-(amplio|romantico):/.test(error.message));
-  console.error(safe ? error.message : "No se pudo comprobar el sitio. Revisa el archivo local y la conexión de red; no se mostraron datos privados.");
+const error = await main();
+if (error) {
+  console.error(error);
   process.exitCode = 1;
 }

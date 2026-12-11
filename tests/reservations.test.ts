@@ -1219,12 +1219,24 @@ test("reservations, payments, iCal and private administration", async (t) => {
         process.env.PRICE_DOMO_AMPLIO_CENTS = "17000";
         const pricing = await import("../src/app/api/pricing/route");
         assert.deepEqual(await (await pricing.GET()).json(), { currency: "USD", perNight: { "domo-romantico": 17000, "domo-amplio": 17000 } });
+        const availability = await import("../src/app/api/availability/[dome]/route");
         const ids = new Map<string, string>();
         for (const dome of ["domo-romantico", "domo-amplio"]) {
           const result = await service.startReservation({ ...payload("2029-07-01", "2029-07-03"), dome,
             guests: dome === "domo-romantico" ? 2 : 4, expectedAmountCents: 34000 }, null, "https://fixture.netlify.app");
           assert.equal(result.amountCents, 34000); assert.equal(paymentBody!.amount, "340.00");
           const booking = (await db.getBooking(result.id))!;
+          if (dome === "domo-romantico") {
+            for (const queriedDome of ["domo-romantico", "domo-amplio"]) {
+              const response = await availability.GET(new Request(`http://localhost/api/availability/${queriedDome}`),
+                { params: Promise.resolve({ dome: queriedDome }) });
+              assert.equal(response.status, 200);
+              const data = await response.json();
+              assert.equal(data.status, "ready");
+              assert.equal(data.blocked.some((range: { start: string; end: string }) =>
+                range.start === "2029-07-01" && range.end === "2029-07-03"), queriedDome === dome);
+            }
+          }
           links.get(booking.payment_link_id!)!.approved = true;
           assert.equal((await service.reconcilePayment(result.id)).status, "confirmed");
           await sql.query("UPDATE reservations SET payment_issue = 'Revisar registro' WHERE id = $1", [result.id]);
@@ -1247,6 +1259,27 @@ test("reservations, payments, iCal and private administration", async (t) => {
         assert.equal(blocks.length, 2);
         for (const id of blocks) await manual.removeManualBlock(id);
       } finally { keys.forEach((key, index) => { if (saved[index] === undefined) delete process.env[key]; else process.env[key] = saved[index]; }); }
+    });
+    await t.test("a missing or invalid nightly base rate only disables the affected dome", async () => {
+      const keys = ["BOOKING_ACTIVE_DOMES", "PRICE_DOMO_ROMANTICO_CENTS", "PRICE_DOMO_AMPLIO_CENTS", "BOOKING_ENABLED"];
+      const saved = keys.map((key) => process.env[key]);
+      try {
+        const pricing = await import("../src/app/api/pricing/route");
+        process.env.BOOKING_ACTIVE_DOMES = "domo-romantico,domo-amplio";
+        process.env.PRICE_DOMO_AMPLIO_CENTS = "17000";
+        delete process.env.PRICE_DOMO_ROMANTICO_CENTS;
+        assert.deepEqual(await (await pricing.GET()).json(), { currency: "USD", perNight: { "domo-amplio": 17000 } });
+        process.env.PRICE_DOMO_ROMANTICO_CENTS = "17000";
+        process.env.PRICE_DOMO_AMPLIO_CENTS = "100000001";
+        assert.deepEqual(await (await pricing.GET()).json(), { currency: "USD", perNight: { "domo-romantico": 17000 } });
+        delete process.env.PRICE_DOMO_ROMANTICO_CENTS;
+        assert.equal((await pricing.GET()).status, 503);
+        process.env.PRICE_DOMO_ROMANTICO_CENTS = "17000";
+        delete process.env.BOOKING_ENABLED;
+        assert.equal((await pricing.GET()).status, 503);
+      } finally {
+        keys.forEach((key, index) => { if (saved[index] === undefined) delete process.env[key]; else process.env[key] = saved[index]; });
+      }
     });
     await t.test("romantic import calendars never block the wide dome, and missing links fail closed", async () => {
       const savedActive = process.env.BOOKING_ACTIVE_DOMES;

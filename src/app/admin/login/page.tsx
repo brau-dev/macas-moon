@@ -6,5 +6,5 @@ export const runtime = "nodejs";
 
 export default async function AdminLoginPage() {
   if (await adminSession()) redirect("/admin");
-  return <AdminLogin configured={adminConfigured()} />;
+  return <AdminLogin configured={adminConfigured(true)} />;
 }

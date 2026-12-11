@@ -12,8 +12,16 @@ export const SESSION_SECONDS = 8 * 60 * 60;
 
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
-export function adminConfigured() {
-  return /^[A-Za-z0-9._-]{3,80}$/.test(process.env.ADMIN_USERNAME ?? "") && isPasswordHash(process.env.ADMIN_PASSWORD_HASH);
+export function adminConfigured(logInvalid = false) {
+  const validUsername = /^[A-Za-z0-9._-]{3,80}$/.test(process.env.ADMIN_USERNAME ?? "");
+  const validHash = isPasswordHash(process.env.ADMIN_PASSWORD_HASH);
+  if (logInvalid && (!validUsername || !validHash)) {
+    console.error("Admin configuration missing or invalid", {
+      ADMIN_USERNAME: validUsername ? "valid" : "missing or invalid",
+      ADMIN_PASSWORD_HASH: validHash ? "valid" : "missing or invalid",
+    });
+  }
+  return validUsername && validHash;
 }
 
 function fingerprint() {
