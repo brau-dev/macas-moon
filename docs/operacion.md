@@ -67,7 +67,7 @@ ni reembolsa una transacción. Un HTTP 400 no prueba que el enlace esté cerrado
 | Acción o aviso | Qué hacer y qué significa |
 | --- | --- |
 | **Verificar pago** | Consulta Tilopay; puede confirmar y enviar correos si el pago es válido y las noches siguen apartadas. Si el bloqueo ya se perdió, registra incidencia sin recuperar noches. |
-| **Reintentar correos pendientes** | Reintenta por separado huésped y negocio; un correo fallido no invalida una reserva confirmada. Revisar spam y configuración, sin cobrar de nuevo. |
+| **Reintentar confirmaciones pendientes** | Reintenta por separado huésped y negocio; un correo fallido no invalida una reserva confirmada. Revisar spam y configuración, sin cobrar de nuevo. |
 | **Revisar enlace de pago** | En el historial de vencidas/anuladas, comprueba el enlace y puede solicitar su cierre. No realiza reembolsos ni reactiva la reserva. Los intentos se separan al menos dos minutos. |
 | Enlace cerrado | Tilopay confirmó su eliminación; no acredita ausencia de cobro ni reembolso. |
 | Uso consumido | Enlace `Just Once` con transacción exacta verificada. Puede seguir vencida/anulada y requerir atención por pago tardío; no se intenta borrarlo repetidamente. |
@@ -137,3 +137,21 @@ de soporte, verificar el pago desde el panel y atender cualquier incidencia;
 **no repetir el pago ni cambiar estados directamente en SQL**. Para un fallo de
 precios/iCal, usar `npm run check:published` con apoyo técnico. Un iCal vacío válido
 puede ser correcto; un error de base no debe confundirse con fechas libres.
+
+## Correo de llegada
+
+En **Correo de llegada · Ingreso y Wi-Fi**, guarda la clave de ingreso, el nombre
+de red y la contraseña de Wi-Fi de cada domo. Si ambos comparten red, ingresa los
+mismos datos de Wi-Fi en ambos. Al actualizar, completa solo los campos que cambian.
+El panel muestra la última actualización y mantiene ocultos los valores guardados.
+
+El envío empieza a las **3:00 p. m. de Costa Rica del día anterior** en el siguiente
+ciclo programado. Las reservas confirmadas más tarde entran en el siguiente ciclo
+con acceso a la base, hasta finalizar el día de llegada. Quedan excluidos los
+calendarios externos, bloqueos, pruebas y reservas sin confirmar o anuladas.
+El mensaje incluye fechas, horarios, Google Maps, teléfono y las claves vigentes.
+
+Revisa el estado del correo en el listado de reservas. La marca de envío indica
+aceptación por Gmail. Si cambias una clave después del envío, comunica el cambio
+directamente al huésped. Si anulas una estancia después del envío, cambia la clave
+física y actualiza el panel. Guardar los datos en el panel no modifica la cerradura.

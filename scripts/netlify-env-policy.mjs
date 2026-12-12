@@ -19,7 +19,7 @@ export const netlifySecretKeys = [
   "TILOPAY_API_USER", "TILOPAY_API_PASSWORD", "TILOPAY_API_KEY",
   "TURNSTILE_SECRET_KEY", "SMTP_PASSWORD", "ADMIN_PASSWORD_HASH", "BOOKING_RECONCILE_SECRET",
   // Optional local/external database or deliberately enabled free-testing mode.
-  "DATABASE_URL", "BOOKING_TEST_SECRET",
+  "DATABASE_URL", "BOOKING_TEST_SECRET", "BOOKING_ARRIVAL_KEY",
 ];
 
 export const netlifyManagedKeys = ["URL", "SITE_ID", "NETLIFY_DB_URL", "NODE_VERSION",

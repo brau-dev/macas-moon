@@ -1,3 +1,4 @@
+import { sendArrivalReminders } from "@/lib/arrival-reminders";
 import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { getPool, getBooking, bookingColumns, releaseExpiredNights, transaction, type Booking } from "@/lib/booking-db";
@@ -89,9 +90,10 @@ export async function POST(request: Request) {
          created_at, id LIMIT 20`, [environment]);
     const emailConfigured = missingEmailConfig(process.env).length === 0;
     const deadline = Date.now() + 18_000;
-    const [payments, emails] = await Promise.all([
+    const [payments, emails, arrivals] = await Promise.all([
       reconcilePayments(pending.rows, deadline),
       emailConfigured ? retryEmails(deadline, environment) : { checked: 0, failures: 0 },
+      emailConfigured ? sendArrivalReminders(deadline) : { sent: 0, failures: 0, next: Infinity },
     ]);
     // Read the remaining work, including work created by this cycle or by a
     // concurrent webhook, before allowing the database to go idle.
@@ -105,9 +107,9 @@ export async function POST(request: Request) {
         )) AS recent_email
       FROM queue`, [environment, emailConfigured]);
     const now = Date.now();
-    const idleUntil = Math.min(now + IDLE_RECONCILIATION_MS, remaining.next_review_at?.getTime() ?? Infinity);
+    const idleUntil = Math.min(now + IDLE_RECONCILIATION_MS, arrivals.next, remaining.next_review_at?.getTime() ?? Infinity);
     const idle = !remaining.urgent_payment && !remaining.recent_email && idleUntil > now;
-    const failures = payments.failures + emails.failures;
+    const failures = payments.failures + emails.failures + arrivals.failures;
     if (activity && idle) {
       try {
         // A booking signal can arrive while the database is being checked.
@@ -124,7 +126,7 @@ export async function POST(request: Request) {
       idle,
     };
     console.info("Reservation reconciliation database cycle", {
-      ...report, urgentPayment: remaining.urgent_payment, recentEmail: remaining.recent_email,
+      ...report, arrivalsSent: arrivals.sent, arrivalFailures: arrivals.failures, urgentPayment: remaining.urgent_payment, recentEmail: remaining.recent_email,
     });
     return NextResponse.json(report);
   } catch (error) {

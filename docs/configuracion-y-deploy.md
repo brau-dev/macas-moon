@@ -66,6 +66,7 @@ Los comentarios `.env` no configuran casillas ni permisos en Netlify.
 | `TURNSTILE_SECRET_KEY` | Clave privada del mismo widget de Turnstile. |
 | `SMTP_PASSWORD` | Contraseña de aplicación de Gmail, 16 caracteres; nunca la normal. |
 | `ADMIN_PASSWORD_HASH` | Hash completo generado con `npm run admin:password`. |
+| `BOOKING_ARRIVAL_KEY` | Secreto de 64 caracteres hexadecimales para cifrar las claves de llegada. Solo en Functions de Production. |
 | `BOOKING_RECONCILE_SECRET` | Clave interna de al menos 32 caracteres seguros. |
 
 `URL`, `SITE_ID` y `NETLIFY_DB_URL` los proporciona Netlify: no sobrescribirlos ni
@@ -106,7 +107,7 @@ eludir un hallazgo. Si se expuso una credencial, rotarla y revisar el historial.
 La base real es PostgreSQL. `netlify/database/migrations/` contiene instrucciones
 SQL para el sistema nativo de Netlify; `db/` mantiene copias para aplicación manual.
 No son dos bases ni archivos con las reservas. En una base nueva aplicar en orden
-**0001 a 0010 y 0012**; en una existente, solo las pendientes.
+**0001 a 0010, 0012 y 0013**; en una existente, solo las pendientes.
 Para instalación manual usar los archivos equivalentes `001` a `010` y `012` de `db/`.
 La numeración conserva un salto porque se retiró una integración que no se desplegó.
 
@@ -117,6 +118,7 @@ La numeración conserva un salto porque se retiró una integración que no se de
 | 0007–0008 | Precios por fecha e historial de resolución de incidencias. |
 | 0009–0010 | Vencimiento separado del enlace, identidades de intentos y errores de verificación. |
 | 0012 | Versión y fecha de aceptación de condiciones y privacidad. |
+| 0013 | Instrucciones cifradas por domo y registro de correos de llegada. |
 
 Comprobar la aplicación en el registro de despliegue y en la base correspondiente;
 compilar no demuestra que estén aplicadas. La 0006 identifica como Test el historial
@@ -153,7 +155,7 @@ autenticado que aún requieren verificación mantienen ese ritmo. Tras el cierre
 vencimiento, los enlaces cerrados sin un intento registrado se revisan una vez
 y después como máximo una vez por hora, dentro de la ventana de siete días.
 El retorno de Tilopay, el webhook y las acciones del administrador verifican de
-inmediato. Los correos se intentan al confirmar. Si el envío falla, tienen
+inmediato. Los correos de confirmación se intentan al confirmar. Si el envío falla, tienen
 prioridad durante los primeros 15 minutos y después se reintentan en los
 siguientes ciclos que consulten la base. Si falta la configuración de Gmail,
 quedan pendientes hasta que se restablezca.
@@ -172,6 +174,24 @@ cómputo en períodos equivalentes del panel de Database después de publicar.
 Los calendarios externos y las consultas de visitantes también pueden despertar
 la base. Consultar el panel no cierra enlaces. La importación iCal usa caché por
 instancia y al reservar se fuerza una lectura nueva.
+
+## Activar el correo de llegada
+
+1. Genera una clave independiente con `openssl rand -hex 32`. Guárdala como
+   `BOOKING_ARRIVAL_KEY` en Netlify, con **Contains secret values**, alcance
+   **Functions** y contexto **Production**. Conserva una copia privada. Cambiarla
+   exige volver a ingresar los datos de cada domo. No uses las claves del domo como valor de esta variable.
+2. Verifica Gmail, `BOOKING_RECONCILE_ENABLED=true`, `BOOKING_RECONCILE_SECRET`,
+   `TILOPAY_EXPECTED_ENVIRONMENT=Production` y `NEXT_PUBLIC_BOOKING_TEST_MODE=false`.
+   Publica el deploy y verifica la migración 0013.
+3. En **Administración → Correo de llegada**, completa los datos de cada domo.
+   Se incluyen las reservas web ya confirmadas cuya fecha de llegada aún corresponde.
+   Sin la clave de cifrado los recordatorios permanecen inactivos.
+4. Revisa `arrivalsSent` y `arrivalFailures` en los registros de conciliación.
+   El proceso usa la tarea existente y una consulta indexada para hoy y mañana.
+   Ajusta el descanso de la base si hay un envío próximo. Si falta la configuración
+   de un domo o falla Gmail, reintenta en los siguientes ciclos con acceso a la base
+   hasta terminar el día de llegada. No mantiene la base activa entre intentos.
 
 ## Si el acceso o la reserva aparecen deshabilitados
 
@@ -232,7 +252,7 @@ El destino confirmado es **macasmoonglampings.com**. El propietario indica que
 - El widget Turnstile debe permitir el dominio final y sus claves deben corresponder
   al widget real. Habilitar Netlify Database en el proyecto de producción. El sitio
   actual es estático, así que una base nueva requiere las migraciones 0001 a 0010
-  y 0012. Con Netlify Database, se aplican al publicar el nuevo deploy. Revisar
+  y 0012–0013. Con Netlify Database, se aplican al publicar el nuevo deploy. Revisar
   el registro y mantener los datos de prueba en su proyecto separado.
 - Comprobar el respaldo programado en Functions y configurar los iCal de
   producción en los anuncios de Airbnb y Expedia.

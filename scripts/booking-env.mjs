@@ -101,6 +101,9 @@ export function validateBookingEnv(values, { production = false } = {}) {
     if (get("ADMIN_USERNAME") && !/^[A-Za-z0-9._-]{3,80}$/.test(get("ADMIN_USERNAME"))) errors.push("ADMIN_USERNAME debe tener 3 a 80 caracteres: letras, números, punto, guion o guion bajo.");
     if (!/^scrypt:[a-f0-9]{32}:[a-f0-9]{128}$/.test(get("ADMIN_PASSWORD_HASH") ?? "")) errors.push("Genera ADMIN_PASSWORD_HASH con npm run admin:password; no uses la contraseña en texto plano.");
   }
+  if (configured(get("BOOKING_ARRIVAL_KEY")) && !/^[0-9a-f]{64}$/i.test(get("BOOKING_ARRIVAL_KEY"))) {
+    errors.push("BOOKING_ARRIVAL_KEY debe contener 64 caracteres hexadecimales.");
+  }
   if (get("BOOKING_RECONCILE_ENABLED") === "true" && !/^[A-Za-z0-9_-]{32,}$/.test(get("BOOKING_RECONCILE_SECRET") ?? "")) {
     errors.push("BOOKING_RECONCILE_SECRET debe ser una clave nueva de al menos 32 caracteres; genera con openssl rand -hex 32.");
   }

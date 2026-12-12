@@ -270,10 +270,14 @@ test("reservations, payments, iCal and private administration", async (t) => {
   const paymentEvidence = readFileSync("db/010_payment_verification_evidence.sql", "utf8");
   await sql.exec(paymentEvidence); await sql.exec(paymentEvidence);
   assert.equal(paymentEvidence, readFileSync("netlify/database/migrations/0010_payment_verification_evidence.sql", "utf8"));
+  const arrivals = readFileSync("db/013_arrival_reminders.sql", "utf8");
   const policyConsent = readFileSync("db/012_booking_policy_consent.sql", "utf8");
   await sql.exec(policyConsent); await sql.exec(policyConsent);
   assert.equal(policyConsent, readFileSync("netlify/database/migrations/0012_booking_policy_consent.sql", "utf8"));
   assert.equal((await sql.query<{ policy_accepted_at: Date | null }>("SELECT policy_accepted_at FROM reservations WHERE id=$1", [legacyId])).rows[0].policy_accepted_at, null);
+
+  await sql.exec(arrivals); await sql.exec(arrivals);
+  assert.equal(arrivals, readFileSync("netlify/database/migrations/0013_arrival_reminders.sql", "utf8"));
 
   let queue = Promise.resolve();
   let failBookingRead = false;
@@ -2813,6 +2817,93 @@ test("reservations, payments, iCal and private administration", async (t) => {
       await run();
       assert.equal(emailCalls, beforeMail + 2, "The guest email remains queued and recovers when Gmail responds.");
       assert((await db.getBooking(newBooking.id))!.confirmation_email_sent_at);
+    });
+
+    await t.test("arrival settings stay private and scheduled mail uses current credentials for each live direct stay", async subtest => {
+      await sql.exec("TRUNCATE reservations, admin_login_limits CASCADE");
+      const { POST: save } = await import("../src/app/api/admin/arrival/route");
+      const { POST: reconcile } = await import("../src/app/api/internal/reconcile/route");
+      const { arrivalStatus } = await import("../src/lib/arrival-settings");
+      const { sendArrivalReminders } = await import("../src/lib/arrival-reminders");
+      const env = { BOOKING_ARRIVAL_KEY: "ab".repeat(32), BOOKING_RECONCILE_ENABLED: "true",
+        BOOKING_RECONCILE_SECRET: "fixture-only-worker-secret-at-least-32-characters",
+        NEXT_PUBLIC_BOOKING_TEST_MODE: "false", TILOPAY_EXPECTED_ENVIRONMENT: "Production" };
+      const previous = { ...process.env };
+      Object.assign(process.env, env);
+      subtest.mock.method(console, "error", () => {});
+      subtest.after(() => {
+        for (const key of Object.keys(env)) {
+          if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key];
+        }
+        smtpFailure = false;
+        cookieValues.clear();
+      });
+      const update = (dome: string, entry: string, network = "", wifi = "", origin = "http://localhost") =>
+        save(new Request("http://localhost/api/admin/arrival", { method: "POST", headers: { origin },
+          body: JSON.stringify({ dome, entry, network, wifi }) }));
+      const wide = "domo-amplio", romantic = "domo-romantico";
+      assert.equal((await update(wide, "0123")).status, 401);
+      cookieValues.set(auth.ADMIN_COOKIE, await auth.loginAdmin("owner", "A-private-test-password!", new Request("http://localhost")));
+      assert.equal((await update(wide, "0123", "network", "password", "https://other.example")).status, 403);
+      assert.equal((await update(wide, "0123")).status, 400);
+      assert.equal((await update("other", "0123", "net", "pass")).status, 400);
+      const response = await update(wide, "old-entry", "wifi-wide", "wifi<&>pass");
+      assert.equal(response.status, 200);
+      assert(!JSON.stringify(await response.json()).includes("old-entry"));
+      assert(!JSON.stringify(await arrivalStatus()).includes("wifi-wide"));
+      assert(!JSON.stringify((await sql.query("SELECT * FROM dome_arrival_settings")).rows).includes("old-entry"));
+      const insert = async (dome: string, day = 0, status = "confirmed", provider = "tilopay", environment = "Production") => {
+        await sql.query(`INSERT INTO reservations (id,dome,check_in,check_out,guests,guest_name,
+          guest_email,guest_phone,billing_country,status,amount_cents,currency,payment_provider,
+          payment_environment,kind,confirmation_email_sent_at,owner_notification_sent_at)
+          SELECT gen_random_uuid(),$1,arrival,arrival+1,1,'Fixture',$2,'123','CR',$3,17000,'USD',$4,$5,$6,now(),now()
+          FROM (SELECT (now() AT TIME ZONE 'America/Costa_Rica')::date + $7::int AS arrival) dates`,
+        [dome, dome + "@example.com", status, provider, environment, provider === "manual" ? "manual" : "booking", day]);
+      };
+      await insert(wide);
+      await insert(romantic);
+      await insert(wide, -1);
+      await insert(wide, 2);
+      await insert(wide, 0, "cancelled");
+      await insert(wide, 0, "confirmed", "manual");
+      await insert(wide, 0, "confirmed", "tilopay", "Test");
+      await insert(wide, 0, "confirmed", "test");
+      const run = () => sendArrivalReminders(Date.now() + 18000);
+      const before = emailCalls;
+      process.env.TILOPAY_EXPECTED_ENVIRONMENT = "Test";
+      assert.equal((await run()).sent, 0);
+      process.env.TILOPAY_EXPECTED_ENVIRONMENT = "Production";
+      assert.equal((await update(wide, "0017")).status, 200);
+      smtpFailure = true;
+      assert.equal((await run()).failures, 2);
+      smtpFailure = false;
+      assert.equal(emailCalls, before + 1);
+      assert.equal((await update(wide, "0028")).status, 200);
+      const cycle = await reconcile(new Request("http://localhost/api/internal/reconcile", { method: "POST",
+        headers: { "x-reconcile-secret": env.BOOKING_RECONCILE_SECRET } }));
+      assert.equal(cycle.status, 200);
+      assert.equal((await cycle.json()).idle, true);
+      assert.equal(emailCalls, before + 2);
+      const guest = sentEmails.at(-1)!;
+      assert.equal((guest.to as { address: string }).address, wide + "@example.com");
+      for (const item of ["0028", "wifi-wide", "wifi<&>pass", "3:00 p. m.", "11:00 a. m.", "google.com/maps"]) {
+        assert(String(guest.text).includes(item), item);
+      }
+      assert(!String(guest.text).includes("0017"));
+      assert(String(guest.html).includes("wifi&lt;&amp;&gt;pass"));
+      assert.equal((await update(romantic, "other-entry", "wifi-romantic", "other-password")).status, 200);
+      await Promise.all([run(), run()]);
+      assert.equal(emailCalls, before + 3);
+      assert(String(sentEmails.at(-1)!.text).includes("other-entry"));
+      assert(!String(sentEmails.at(-1)!.text).includes("wifi-wide"));
+      assert.equal((await sql.query("SELECT id FROM reservations WHERE arrival_email_sent_at IS NOT NULL")).rows.length, 2);
+      await insert(wide, 1);
+      const tomorrow = await run();
+      const { rows: [clock] } = await sql.query<{ due: boolean }>(
+        "SELECT (now() AT TIME ZONE 'America/Costa_Rica')::time >= time '15:00' AS due");
+      assert.equal(tomorrow.sent, clock.due ? 1 : 0);
+      if (!clock.due) assert.equal(new Date(tomorrow.next).getUTCHours(), 21);
+      await auth.logoutAdmin();
     });
   } finally {
     globalThis.fetch = originalFetch;

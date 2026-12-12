@@ -12,7 +12,7 @@ import { overlapsBlocked } from "@/lib/availability-types";
 import { adminPrices } from "@/lib/admin-pricing";
 import type { PaymentIssueResolution } from "@/lib/admin-calendar-view";
 
-type AdminBooking = Booking & { issue_resolution?: PaymentIssueResolution | null };
+type AdminBooking = Booking & { arrival_email_sent_at?: Date | null; issue_resolution?: PaymentIssueResolution | null };
 
 export function validateAdminDome(dome: string) {
   if (!getDome(dome) || !isDomeActive(dome)) throw new BookingError("Domo no habilitado.", 400);
@@ -24,7 +24,7 @@ export async function adminCalendar(dome: string, start: string, end: string, re
   if (!getDome(dome)) throw new BookingError("Domo desconocido.", 400);
   const [imported, reservations, issues, pricing] = await Promise.all([
     getCalendarSources(dome, refresh),
-    getPool().query<AdminBooking>(`SELECT ${bookingColumns},
+    getPool().query<AdminBooking>(`SELECT ${bookingColumns}, arrival_email_sent_at,
       (SELECT json_build_object('resolvedAt', resolution.resolved_at, 'resolvedBy', resolution.resolved_by, 'note', resolution.note)
         FROM payment_issue_resolutions resolution WHERE resolution.reservation_id = reservations.id
           AND resolution.issue = reservations.payment_issue) AS issue_resolution FROM reservations
@@ -49,6 +49,7 @@ export async function adminCalendar(dome: string, start: string, end: string, re
     country: row.billing_country, guests: row.guests, amountCents: row.amount_cents, currency: row.currency,
     provider: row.payment_provider, paymentEnvironment: row.payment_environment,
     note: row.admin_note, expiresAt: row.expires_at?.toISOString() ?? null,
+    arrivalSentAt: row.arrival_email_sent_at?.toISOString() ?? null,
     emailSent: Boolean(row.confirmation_email_sent_at), ownerEmailRequired: row.owner_notification_required,
     ownerEmailSent: Boolean(row.owner_notification_sent_at), paymentIssue: row.payment_issue,
     paymentIssueResolution: row.issue_resolution ?? null,

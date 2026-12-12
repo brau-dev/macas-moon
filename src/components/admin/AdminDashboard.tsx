@@ -32,8 +32,9 @@ function moveMonth(month: string, delta: number) {
   return date.toISOString().slice(0, 7);
 }
 
-export function AdminDashboard({ domes, checkout, siteOrigin }: { domes: Array<{ slug: string; name: string; enabled: boolean }>;
+export function AdminDashboard({ domes, checkout, siteOrigin, arrival }: { domes: Array<{ slug: string; name: string; enabled: boolean }>;
   siteOrigin?: string | null;
+  arrival?: React.ReactNode;
   checkout: { enabled: boolean; freeTest: boolean; environment: string; missing: string[]; emailMissing: string[] } }) {
   const router = useRouter();
   const requestSequence = useRef(0);
@@ -160,6 +161,7 @@ export function AdminDashboard({ domes, checkout, siteOrigin }: { domes: Array<{
       <button onClick={logout} disabled={busy} className={cn(actionClass, "inline-flex items-center gap-2")}>
         <LogOut size={16} /> Cerrar sesión</button>
     </header>
+    {arrival}
     {error ? <p role="alert" className="mt-4 rounded-xl bg-red-50 p-4 text-red-800">{error}</p> : null}
     {message ? <p role="status" className="mt-4 rounded-xl bg-olive-50 p-4 text-sm text-olive-900">{message}</p> : null}
     {calendar?.issues.length ? <section className="mt-5 rounded-2xl border border-red-200 bg-red-50 p-4">
@@ -326,6 +328,10 @@ export function AdminDashboard({ domes, checkout, siteOrigin }: { domes: Array<{
                 <p className="mt-1 text-sm">{new Intl.NumberFormat("es-CR", { style: "currency", currency: row.currency }).format(row.amountCents / 100)}
                   {row.provider === "test" ? " (importe de referencia, sin cobro)" : row.paymentEnvironment !== "Production" ? " · Sin cargo real" : row.status === "confirmed" ? " · Pago verificado" : " · Importe de la reserva"}
                   {row.status === "confirmed" ? row.emailSent ? " · Correo al huésped enviado" : " · Correo al huésped pendiente" : ""}</p>
+                {row.arrivalSentAt ? <p className="mt-1 text-sm text-muted">Correo de llegada enviado el {new Date(row.arrivalSentAt)
+                  .toLocaleString("es-CR", { timeZone: "America/Costa_Rica" })}</p>
+                  : row.status === "confirmed" && row.provider === "tilopay" && row.paymentEnvironment === "Production" &&
+                    row.checkIn >= todayInCostaRica() ? <p className="mt-1 text-sm text-muted">Correo de llegada pendiente</p> : null}
                 {row.status === "confirmed" && row.ownerEmailRequired ? <p className="mt-1 text-sm text-muted">
                   Aviso a los dueños: {row.ownerEmailSent ? "enviado" : "pendiente"}</p> : null}
               </>}
@@ -347,7 +353,7 @@ export function AdminDashboard({ domes, checkout, siteOrigin }: { domes: Array<{
                 !(row.status === "cancelled" && row.cancelledFrom === "confirmed") &&
                 (row.status === "pending" || row.paymentVerificationDiagnostic || !["closed", "consumed"].includes(row.paymentLinkState ?? "")) ?
                 <button className={actionClass} disabled={busy} onClick={() => mutate(`/api/admin/reservations/${row.id}`, "POST", { action: "reconcile" })}>Verificar pago</button> : null}
-              {row.kind === "booking" && row.status === "confirmed" && (!row.emailSent || (row.ownerEmailRequired && !row.ownerEmailSent)) ? <button className={actionClass} disabled={busy} onClick={() => mutate(`/api/admin/reservations/${row.id}`, "POST", { action: "retry-email" })}>Reintentar correos pendientes</button> : null}
+              {row.kind === "booking" && row.status === "confirmed" && (!row.emailSent || (row.ownerEmailRequired && !row.ownerEmailSent)) ? <button className={actionClass} disabled={busy} onClick={() => mutate(`/api/admin/reservations/${row.id}`, "POST", { action: "retry-email" })}>Reintentar confirmaciones pendientes</button> : null}
             </div>
           </div>
         </article>)}

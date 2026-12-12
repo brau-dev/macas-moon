@@ -10,7 +10,7 @@ export type AdminReservation = { id: string; dome: string; checkIn: string; chec
   status: "pending" | "confirmed" | "cancelled" | "expired"; name: string; email: string; phone: string;
   country: string; guests: number; amountCents: number; currency: string; provider: string; note: string;
   paymentEnvironment: "Test" | "Production";
-  expiresAt: string | null; emailSent: boolean; ownerEmailRequired: boolean; ownerEmailSent: boolean; paymentIssue: string | null;
+  expiresAt: string | null; emailSent: boolean; arrivalSentAt?: string | null; ownerEmailRequired: boolean; ownerEmailSent: boolean; paymentIssue: string | null;
   paymentIssueResolution: PaymentIssueResolution | null;
   cancelledAt: string | null; cancelledBy: string | null; cancellationReason: string | null;
   cancelledFrom: string | null; cancellationStart: string | null; cancellationEnd: string | null;

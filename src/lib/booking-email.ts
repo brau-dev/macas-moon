@@ -20,23 +20,10 @@ async function deliver(id: string, audience: Audience) {
     if (!booking || booking.kind !== "booking" || booking.status !== "confirmed" || booking[column] ||
       (audience === "owner" && !booking.owner_notification_required)) return false;
 
-    const sender = process.env.SMTP_USER!.trim();
     const content = bookingEmails(booking, getSiteOrigin())[audience];
-    const transport = nodemailer.createTransport(gmailOptions(process.env));
-    try {
-      const result = await transport.sendMail({
-        from: { name: "Macas Moon Glampings", address: sender },
-        to: audience === "guest" ? { address: booking.guest_email, name: booking.guest_name }
-          : { address: sender, name: "Administración Macas Moon Glampings" },
-        replyTo: audience === "guest" ? process.env.BOOKING_REPLY_TO?.trim() || sender
-          : { address: booking.guest_email, name: booking.guest_name },
-        messageId: "<booking-" + (audience === "guest" ? "confirmed." : "owner.") + booking.id + "@macasmoon.com>",
-        ...content,
-      });
-      if (!result.accepted?.length || result.rejected?.length) throw new Error("SMTP did not accept the notification");
-      await client.query("UPDATE reservations SET " + column + " = now() WHERE id = $1", [id]);
-      return true;
-    } finally { transport.close(); }
+    await sendBookingMail(booking, audience, content);
+    await client.query("UPDATE reservations SET " + column + " = now() WHERE id = $1", [id]);
+    return true;
   });
 }
 
@@ -50,4 +37,22 @@ export async function sendConfirmation(booking: Booking) {
   // SMTP has no idempotency API. A crash after acceptance and before COMMIT may
   // still duplicate a notification despite row locks and stable Message-IDs.
   return results.some((result) => result.status === "fulfilled" && result.value);
+}
+
+export async function sendBookingMail(booking: Pick<Booking, "id" | "guest_name" | "guest_email">, audience: Audience | "arrival",
+  content: { subject: string; text: string; html: string }) {
+  const sender = process.env.SMTP_USER!.trim();
+  const transport = nodemailer.createTransport(gmailOptions(process.env));
+  try {
+    const result = await transport.sendMail({
+      from: { name: "Macas Moon Glampings", address: sender },
+      to: audience !== "owner" ? { address: booking.guest_email, name: booking.guest_name }
+        : { address: sender, name: "Administración Macas Moon Glampings" },
+      replyTo: audience !== "owner" ? process.env.BOOKING_REPLY_TO?.trim() || sender
+        : { address: booking.guest_email, name: booking.guest_name },
+      messageId: "<booking-" + (audience === "guest" ? "confirmed" : audience) + "." + booking.id + "@macasmoon.com>",
+      ...content,
+    });
+    if (!result.accepted?.length || result.rejected?.length) throw new Error("SMTP did not accept the notification");
+  } finally { transport.close(); }
 }
