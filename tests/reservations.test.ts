@@ -495,92 +495,6 @@ test("reservations, payments, iCal and private administration", async (t) => {
     const exportIcs = async () => (await exportRoute.GET(new Request("http://localhost/api/calendar"),
       { params: Promise.resolve({ dome: "domo-amplio" }) })).text();
 
-    await t.test("scheduled reconciliation skips idle SQL and preserves concurrent checkout signals", async (subtest) => {
-      const { default: run } = await import("../netlify/functions/reconcile-reservations.mjs");
-      const { POST } = await import("../src/app/api/internal/reconcile/route");
-      const { IDLE_RECONCILIATION_MS, wakeReconciliation } = await import("../src/lib/reconciliation-activity");
-      const settings = {
-        SITE_ID: "fixture-site", NETLIFY_BLOBS_CONTEXT: fixtureBlobsContext,
-        BOOKING_RECONCILE_ENABLED: "true", BOOKING_RECONCILE_SECRET: "fixture-only-worker-secret-at-least-32-characters",
-        TILOPAY_EXPECTED_ENVIRONMENT: "Production",
-      };
-      const previous = { ...process.env };
-      Object.assign(process.env, settings);
-      const busyId = "00000000-0000-4000-8000-000000000002";
-      subtest.after(async () => {
-        for (const key of Object.keys(settings)) {
-          if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key];
-        }
-        await sql.query("DELETE FROM reservations WHERE id = $1", [busyId]);
-      });
-
-      let now = Date.now();
-      subtest.mock.method(Date, "now", () => now);
-      subtest.mock.method(console, "warn", () => {});
-      let stored: { body: string; etag: string } | undefined;
-      let writes = 0, reads = 0;
-      let wakeAfterRead = false, failRead = false;
-      subtest.mock.method(globalThis, "fetch", async (input: URL | string, init?: RequestInit) => {
-        const url = new URL(input);
-        if (url.hostname === "fixture.netlify.app") {
-          assert.equal(url.pathname, "/api/internal/reconcile");
-          return POST(new Request(url, init));
-        }
-        assert(url.pathname.endsWith("/production"));
-        if (init?.method?.toUpperCase() === "GET") {
-          assert.equal(url.hostname, "blob-read.example");
-          reads++;
-          if (failRead) return new Response(null, { status: 401 });
-          const response = stored ? new Response(stored.body, { headers: { etag: stored.etag } }) : new Response(null, { status: 404 });
-          if (wakeAfterRead) {
-            wakeAfterRead = false;
-            await wakeReconciliation();
-          }
-          return response;
-        }
-        assert.equal(init?.method?.toUpperCase(), "PUT");
-        const headers = new Headers(init?.headers);
-        const expected = headers.get("if-match");
-        if ((headers.get("if-none-match") === "*" && stored) || (expected && expected !== stored?.etag)) {
-          return new Response(null, { status: 412 });
-        }
-        stored = { body: String(init?.body), etag: `"${++writes}"` };
-        return new Response(null, { headers: { etag: stored.etag } });
-      });
-
-      const sweeps = () => executedSql.filter((statement) => statement.includes("status = 'pending' AND expires_at <= now()")).length;
-      const initial = sweeps();
-      const unauthorized = await POST(new Request("https://fixture.netlify.app/api/internal/reconcile", { method: "POST" }));
-      assert.equal(unauthorized.status, 404);
-      assert.equal(reads, 0);
-      await run();
-      assert.equal(sweeps(), initial + 1);
-      now += IDLE_RECONCILIATION_MS - 1;
-      await run();
-      assert.equal(sweeps(), initial + 1, "An idle request must avoid PostgreSQL.");
-      now++;
-      await run();
-      assert.equal(sweeps(), initial + 2, "The recovery sweep still runs after the idle window.");
-
-      await sql.query(`INSERT INTO reservations (id,dome,check_in,check_out,guests,guest_name,
-        guest_email,guest_phone,billing_country,status,amount_cents,currency,payment_provider,
-        payment_environment,cancelled_from_status,payment_link_id,payment_link_checked_at)
-        VALUES ($1,'domo-amplio','2028-02-01','2028-02-02',1,'Fixture','fixture@example.com','123','CR',
-          'cancelled',0,'USD','tilopay','Production','confirmed','fixture-cooldown',now())`, [busyId]);
-      await wakeReconciliation();
-      await run();
-      await run();
-      assert.equal(sweeps(), initial + 4, "An unclosed link keeps reconciliation active during cooldown.");
-      await sql.query("DELETE FROM reservations WHERE id = $1", [busyId]);
-
-      wakeAfterRead = true;
-      await run();
-      await run();
-      assert.equal(sweeps(), initial + 6, "An empty run must preserve a concurrent checkout signal.");
-      failRead = true;
-      await run();
-      assert.equal(sweeps(), initial + 7, "Unavailable storage must not stop scheduled reconciliation.");
-    });
     await t.test("password hashing and wrong passwords", async () => {
       assert(await verifyAdminPassword("A-private-test-password!", process.env.ADMIN_PASSWORD_HASH));
       assert.equal(await verifyAdminPassword("wrong", process.env.ADMIN_PASSWORD_HASH), false);
@@ -2425,7 +2339,8 @@ test("reservations, payments, iCal and private administration", async (t) => {
         assert.equal(await payments.paymentApproved(stale), null, "Check the recorded closure even when the caller has stale state.");
         assert.equal((await service.reconcilePayment(created.id)).status, "pending");
         assert.equal((await sql.query("SELECT night FROM reservation_nights WHERE reservation_id=$1", [created.id])).rows.length, 1);
-        await sql.query("UPDATE reservations SET expires_at=now()-interval '1 second' WHERE id=$1", [created.id]);
+        await sql.query(`UPDATE reservations SET expires_at=now()-interval '1 second',
+          payment_checked_at=now()-interval '2 seconds' WHERE id=$1`, [created.id]);
         const worker = await import("../src/app/api/internal/reconcile/route");
         process.env.BOOKING_RECONCILE_ENABLED = "true";
         process.env.BOOKING_RECONCILE_SECRET = "fixture-expected-link-closure-secret";
@@ -2433,7 +2348,7 @@ test("reservations, payments, iCal and private administration", async (t) => {
           method: "POST", headers: { "x-reconcile-secret": process.env.BOOKING_RECONCILE_SECRET },
         }));
         assert.equal(response.status, 200);
-        assert.deepEqual(await response.json(), { checked: 1, emailRetries: 0, failures: 0, idle: false });
+        assert.deepEqual(await response.json(), { checked: 1, emailRetries: 0, failures: 0, idle: true });
         const current = (await db.getBooking(created.id))!;
         assert.equal(current.status, "expired"); assert.equal(current.payment_verification_error, null);
         assert.equal((await sql.query("SELECT night FROM reservation_nights WHERE reservation_id=$1", [created.id])).rows.length, 0);
@@ -2746,6 +2661,158 @@ test("reservations, payments, iCal and private administration", async (t) => {
         await assert.rejects(auth.loginAdmin("owner", "wrong", new Request("http://localhost")), { status: 401 });
       }
       await assert.rejects(auth.loginAdmin("owner", "A-private-test-password!", new Request("http://localhost")), { status: 429 });
+    });
+    await t.test("scheduled reconciliation skips idle SQL and preserves concurrent checkout signals", async (subtest) => {
+      await sql.exec("TRUNCATE reservations CASCADE");
+      const { default: run } = await import("../netlify/functions/reconcile-reservations.mjs");
+      const { POST } = await import("../src/app/api/internal/reconcile/route");
+      const { IDLE_RECONCILIATION_MS, wakeReconciliation } = await import("../src/lib/reconciliation-activity");
+      const settings = {
+        SITE_ID: "fixture-site", NETLIFY_BLOBS_CONTEXT: fixtureBlobsContext,
+        BOOKING_RECONCILE_ENABLED: "true", BOOKING_RECONCILE_SECRET: "fixture-only-worker-secret-at-least-32-characters",
+        TILOPAY_EXPECTED_ENVIRONMENT: "Production", URL: "https://macasmoonglampings.com",
+      };
+      const previous = { ...process.env };
+      const providerFetch = globalThis.fetch;
+      Object.assign(process.env, settings);
+      const busyId = "00000000-0000-4000-8000-000000000002";
+      const fixtureIds = [busyId];
+      subtest.after(async () => {
+        for (const key of Object.keys(settings)) {
+          if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key];
+        }
+        await sql.query("DELETE FROM reservations WHERE id = ANY($1::uuid[])", [fixtureIds]);
+      });
+
+      const realNow = Date.now;
+      let now = realNow();
+      subtest.mock.method(Date, "now", () => now);
+      subtest.mock.method(console, "warn", () => {});
+      subtest.mock.method(console, "error", () => {});
+      let stored: { body: string; etag: string } | undefined;
+      let writes = 0, reads = 0;
+      let wakeAfterRead = false, failRead = false;
+      subtest.mock.method(globalThis, "fetch", async (input: URL | string, init?: RequestInit) => {
+        const url = new URL(input);
+        if (url.origin === settings.URL) {
+          assert.equal(url.pathname, "/api/internal/reconcile");
+          return POST(new Request(url, init));
+        }
+        if (url.hostname !== "blob-read.example") return providerFetch(input, init);
+        assert(url.pathname.endsWith("/production"));
+        if (init?.method?.toUpperCase() === "GET") {
+          assert.equal(url.hostname, "blob-read.example");
+          reads++;
+          if (failRead) return new Response(null, { status: 401 });
+          const response = stored ? new Response(stored.body, { headers: { etag: stored.etag } }) : new Response(null, { status: 404 });
+          if (wakeAfterRead) {
+            wakeAfterRead = false;
+            await wakeReconciliation();
+          }
+          return response;
+        }
+        assert.equal(init?.method?.toUpperCase(), "PUT");
+        const headers = new Headers(init?.headers);
+        const expected = headers.get("if-match");
+        if ((headers.get("if-none-match") === "*" && stored) || (expected && expected !== stored?.etag)) {
+          return new Response(null, { status: 412 });
+        }
+        stored = { body: String(init?.body), etag: `"${++writes}"` };
+        return new Response(null, { headers: { etag: stored.etag } });
+      });
+
+      const sweeps = () => executedSql.filter((statement) => statement.includes("status = 'pending' AND expires_at <= now()")).length;
+      const initial = sweeps();
+      const unauthorized = await POST(new Request("https://fixture.netlify.app/api/internal/reconcile", { method: "POST" }));
+      assert.equal(unauthorized.status, 404);
+      assert.equal(reads, 0);
+      await run();
+      assert.equal(sweeps(), initial + 1);
+      now += IDLE_RECONCILIATION_MS - 1;
+      await run();
+      assert.equal(sweeps(), initial + 1, "An idle request must avoid PostgreSQL.");
+      now++;
+      await run();
+      assert.equal(sweeps(), initial + 2, "The recovery sweep still runs after the idle window.");
+
+      await sql.query(`INSERT INTO reservations (id,dome,check_in,check_out,guests,guest_name,
+        guest_email,guest_phone,billing_country,status,amount_cents,currency,payment_provider,
+        payment_environment,cancelled_from_status,payment_link_id,payment_link_checked_at)
+        VALUES ($1,'domo-amplio','2028-02-01','2028-02-02',1,'Fixture','fixture@example.com','123','CR',
+          'cancelled',0,'USD','tilopay','Production','confirmed','fixture-cooldown',now())`, [busyId]);
+      await wakeReconciliation();
+      await run();
+      await run();
+      assert.equal(sweeps(), initial + 4, "An unclosed link keeps reconciliation active during cooldown.");
+      await sql.query("DELETE FROM reservations WHERE id = $1", [busyId]);
+
+      wakeAfterRead = true;
+      await run();
+      await run();
+      assert.equal(sweeps(), initial + 6, "An empty run must preserve a concurrent checkout signal.");
+      failRead = true;
+      await run();
+      assert.equal(sweeps(), initial + 7, "Unavailable storage must not stop scheduled reconciliation.");
+
+      failRead = false;
+      now = realNow();
+      const abandoned = await service.startReservation(payload("2038-10-01", "2038-10-02"), null, "https://fixture.netlify.app");
+      fixtureIds.push(abandoned.id);
+      await sql.query(`UPDATE reservations SET status = 'expired', expires_at = now() - interval '1 minute',
+        payment_link_closed_at = now() - interval '30 seconds' WHERE id = $1`, [abandoned.id]);
+      const firstReview = detailCalls;
+      await run();
+      assert.equal(detailCalls, firstReview + 1, "The first review after closure still checks for a late payment.");
+      const afterReview = executedSql.length;
+      for (let tick = 0; tick < 11; tick++) {
+        now += 5 * 60 * 1000;
+        await run();
+      }
+      assert.equal(executedSql.length, afterReview, "A closed link with no authenticated attempt must leave the intervening ticks free of SQL.");
+      assert.equal(detailCalls, firstReview + 1);
+      const nextReview = JSON.parse(stored!.body).idleUntil;
+      now = nextReview;
+      await sql.query("UPDATE reservations SET payment_checked_at = now() - interval '1 hour' WHERE id = $1", [abandoned.id]);
+      await run();
+      assert.equal(detailCalls, firstReview + 2, "The hourly check still runs.");
+
+      now = realNow();
+      const newBooking = await service.startReservation(payload("2038-10-03", "2038-10-04"), null, "https://fixture.netlify.app");
+      fixtureIds.push(newBooking.id);
+      links.get((await db.getBooking(newBooking.id))!.payment_link_id!)!.approved = true;
+      const beforePayment = sweeps();
+      await run();
+      assert.equal(sweeps(), beforePayment + 1, "A new checkout must wake reconciliation before the next hourly check.");
+      assert.equal((await db.getBooking(newBooking.id))!.status, "confirmed");
+
+      await sql.query(`UPDATE reservations SET confirmation_email_sent_at = NULL,
+        confirmed_at = now() - interval '1 hour' WHERE id = $1`, [newBooking.id]);
+      await wakeReconciliation();
+      const smtpPassword = process.env.SMTP_PASSWORD;
+      const beforeMail = emailCalls;
+      delete process.env.SMTP_PASSWORD;
+      try {
+        await run();
+        const afterMissingConfig = executedSql.length;
+        now += 5 * 60 * 1000;
+        await run();
+        assert.equal(executedSql.length, afterMissingConfig, "Missing SMTP configuration must not keep PostgreSQL active.");
+        assert.equal(emailCalls, beforeMail);
+      } finally { process.env.SMTP_PASSWORD = smtpPassword; }
+      now = JSON.parse(stored!.body).idleUntil;
+      smtpFailure = true;
+      try {
+        await run();
+        const afterFailedMail = executedSql.length;
+        now += 5 * 60 * 1000;
+        await run();
+        assert.equal(executedSql.length, afterFailedMail, "Repeated failures for older email must also allow the database to sleep.");
+        assert.equal(emailCalls, beforeMail + 1);
+      } finally { smtpFailure = false; }
+      now = JSON.parse(stored!.body).idleUntil;
+      await run();
+      assert.equal(emailCalls, beforeMail + 2, "The guest email remains queued and recovers when Gmail responds.");
+      assert((await db.getBooking(newBooking.id))!.confirmation_email_sent_at);
     });
   } finally {
     globalThis.fetch = originalFetch;

@@ -148,17 +148,30 @@ de origen desconocido. La 0010 no recupera identidades de enlaces ya eliminados.
    disponibilidad, los precios y las exportaciones iCal mediante lecturas públicas.
 
 La función programada llama a la ruta privada de conciliación cada 5 minutos.
-Si la ruta comprueba que no queda trabajo, guarda una marca de hasta una hora
-en Netlify Blobs. Las siguientes llamadas consultan esa marca antes de abrir
-PostgreSQL. Una reserva nueva anula la marca antes de mostrar el enlace de pago.
-Las verificaciones de pagos y correos pendientes mantienen su frecuencia de
-5 minutos. Si falla la lectura de la marca, la ruta consulta PostgreSQL con la
-frecuencia habitual. Netlify proporciona acceso a Blobs en su plataforma.
+Los pagos pendientes, los enlaces sin cerrar y los cobros con un intento
+autenticado que aún requieren verificación mantienen ese ritmo. Tras el cierre o
+vencimiento, los enlaces cerrados sin un intento registrado se revisan una vez
+y después como máximo una vez por hora, dentro de la ventana de siete días.
+El retorno de Tilopay, el webhook y las acciones del administrador verifican de
+inmediato. Los correos se intentan al confirmar. Si el envío falla, tienen
+prioridad durante los primeros 15 minutos y después se reintentan en los
+siguientes ciclos que consulten la base. Si falta la configuración de Gmail,
+quedan pendientes hasta que se restablezca.
 
-Comparar las unidades de cómputo durante un período similar tras publicar. Los
-calendarios externos y las consultas de visitantes también pueden despertar la base.
-Consultar el panel no cierra enlaces. La importación iCal usa caché por instancia
-y al reservar se fuerza una lectura nueva.
+Cuando puede esperar, la ruta registra en Netlify Blobs hasta qué hora puede
+omitir PostgreSQL, con un máximo de una hora. Una reserva nueva invalida esa
+marca antes de mostrar el enlace de pago. Si Blobs falla, la tarea consulta la
+base para seguir haciendo las verificaciones.
+
+En Observability, buscar `POST /api/internal/reconcile`. Con conciliación
+habilitada, un `200` indica un ciclo que consultó PostgreSQL y un `204` indica
+que pudo omitirlo. El registro `Reservation reconciliation database cycle`
+indica si quedan pagos urgentes o correos recientes. Comparar las unidades de
+cómputo en períodos equivalentes del panel de Database después de publicar.
+
+Los calendarios externos y las consultas de visitantes también pueden despertar
+la base. Consultar el panel no cierra enlaces. La importación iCal usa caché por
+instancia y al reservar se fuerza una lectura nueva.
 
 ## Si el acceso o la reserva aparecen deshabilitados
 
