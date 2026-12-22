@@ -27,6 +27,21 @@ test("fonts are bundled with their licenses and never require the Google font lo
   }
 });
 
+test("admin offers a separate arrival test button only for configured domes", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { AdminArrival } = await import("../src/components/admin/AdminArrival");
+  const html = renderToStaticMarkup(createElement(AdminArrival, {
+    domes: [{ slug: "domo-amplio", name: "Amplio" }, { slug: "domo-romantico", name: "Romántico" }],
+    saved: { "domo-amplio": { updatedAt: "2026-12-22T12:00:00Z", netflixConfigured: true } }, error: "", enabled: true,
+  }));
+  assert.equal(html.match(/name="netflixUser"/g)?.length, 2);
+  assert.equal(html.match(/name="netflixPassword"/g)?.length, 2);
+  assert.equal(html.match(/name="removeNetflix"/g)?.length, 1);
+  assert.equal(html.match(/>Enviar prueba</g)?.length, 1);
+  assert.match(html, /<button type="button"[^>]*>Enviar prueba/);
+});
+
 test("public calendar shows availability without daily prices; quotes load only for the selected stay", async () => {
   const { createElement } = await import("react");
   const { renderToStaticMarkup } = await import("react-dom/server");
@@ -1278,6 +1293,8 @@ test("reservations, payments, iCal and private administration", async (t) => {
       const { bookingEmails } = await import("../src/lib/booking-email-content");
       const booking = { ...(await db.getBooking(paidBookingId))!, guest_name: "María Castro" };
       const production = bookingEmails({ ...booking, payment_environment: "Production" }, "https://fixture.netlify.app");
+      assert(production.guest.text.includes("dos días antes"));
+      assert(!production.owner.text.includes("dos días antes"));
       const simulated = bookingEmails({ ...booking, payment_environment: "Test" }, "https://fixture.netlify.app");
       for (const audience of ["guest", "owner"] as const) {
         const real = production[audience]; const demo = simulated[audience];
@@ -2819,6 +2836,78 @@ test("reservations, payments, iCal and private administration", async (t) => {
       assert((await db.getBooking(newBooking.id))!.confirmation_email_sent_at);
     });
 
+    await t.test("arrival instructions use the correct dome, escape credentials and avoid repeating the lock suffix", async () => {
+      const { arrivalEmail } = await import("../src/lib/booking-email-content");
+      const mail = arrivalEmail({ guest_name: "María <A>", dome: "domo-romantico",
+        check_in: "2030-02-28", check_out: "2030-03-01" }, { entry: "1234#", network: "Mi red", wifi: "abc",
+        netflixUser: "example@example.com", netflixPassword: "pass<&>" });
+      assert(mail.text.includes("1234#") && !mail.text.includes("1234##"));
+      assert(mail.text.includes("example@example.com") && mail.html.includes("pass&lt;&amp;&gt;"));
+      assert(mail.html.includes("María &lt;A&gt;") && mail.html.includes("Domo 2"));
+      assert(mail.html.includes('href="https://waze.com/ul/hd1gdv15mt"'));
+    });
+
+    await t.test("arrival test sends the saved dome instructions only to the owner without booking activity", async subtest => {
+      const { POST } = await import("../src/app/api/admin/arrival/route");
+      const previous = process.env.BOOKING_ARRIVAL_KEY;
+      process.env.BOOKING_ARRIVAL_KEY = "ab".repeat(32);
+      subtest.mock.method(console, "error", () => {});
+      subtest.after(async () => {
+        smtpFailure = false;
+        if (previous === undefined) delete process.env.BOOKING_ARRIVAL_KEY;
+        else process.env.BOOKING_ARRIVAL_KEY = previous;
+        cookieValues.clear();
+        await sql.exec("DELETE FROM dome_arrival_settings");
+      });
+      const request = (body: object, origin = "http://localhost") => POST(new Request("http://localhost/api/admin/arrival",
+        { method: "POST", headers: { origin }, body: JSON.stringify(body) }));
+      const testMail = { dome: "domo-amplio", action: "send-test" };
+      const before = emailCalls;
+      cookieValues.clear();
+      assert.equal((await request(testMail)).status, 401);
+      await sql.exec("TRUNCATE admin_login_limits");
+      cookieValues.set(auth.ADMIN_COOKIE, await auth.loginAdmin("owner", "A-private-test-password!", new Request("http://localhost")));
+      assert.equal((await request(testMail, "https://other.example")).status, 403);
+      assert.equal((await request(testMail)).status, 409);
+      assert.equal((await request({ dome: testMail.dome, entry: "fixture-entry", network: "fixture-network", wifi: "test<&>" })).status, 200);
+      const edit = { dome: testMail.dome, entry: "", network: "", wifi: "" };
+      assert.equal((await request({ ...edit, netflixUser: "demo@example.com" })).status, 400);
+      const configured = await request({ ...edit, netflixUser: "demo@example.com", netflixPassword: "private-one" });
+      assert.equal(configured.status, 200);
+      const status = await configured.json();
+      assert.equal(status.netflixConfigured, true);
+      const { arrivalStatus } = await import("../src/lib/arrival-settings");
+      const panel = await arrivalStatus();
+      assert.deepEqual(panel.saved[testMail.dome], status);
+      const stored = JSON.stringify([status, panel, (await sql.query("SELECT * FROM dome_arrival_settings")).rows]);
+      for (const value of ["demo@example.com", "private-one"]) assert(!stored.includes(value));
+      assert.equal((await request({ ...edit, netflixPassword: "private-two" })).status, 200);
+      assert.equal((await request({ ...testMail, to: "other@example.com" })).status, 400);
+      assert.equal(emailCalls, before);
+      const start = executedSql.length;
+      const response = await request(testMail);
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), { sent: true });
+      assert.equal(emailCalls, before + 1);
+      const mail = sentEmails.at(-1)!;
+      assert.equal((mail.to as { address: string }).address, "fixture@gmail.com");
+      assert(String(mail.subject).startsWith("[PRUEBA] Tu llegada a Macas Moon"));
+      assert(!mail.attachments);
+      assert(String(mail.text).includes("fixture-entry"));
+      assert(String(mail.text).includes("demo@example.com") && String(mail.text).includes("private-two"));
+      assert(String(mail.html).includes("test&lt;&amp;&gt;"));
+      smtpFailure = true;
+      const failed = await request(testMail);
+      assert.equal(failed.status, 502);
+      assert(!(await failed.text()).includes("fixture-entry"));
+      assert(executedSql.slice(start).every(q => /^\s*SELECT/i.test(q) && !/reservations|reservation_nights/i.test(q)));
+      smtpFailure = false;
+      const removed = await request({ ...edit, removeNetflix: true });
+      assert.equal((await removed.json()).netflixConfigured, false);
+      assert.equal((await request(testMail)).status, 200);
+      assert(!String(sentEmails.at(-1)!.html).includes("Netflix"));
+    });
+
     await t.test("arrival settings stay private and scheduled mail uses current credentials for each live direct stay", async subtest => {
       await sql.exec("TRUNCATE reservations, admin_login_limits CASCADE");
       const { POST: save } = await import("../src/app/api/admin/arrival/route");
@@ -2847,7 +2936,9 @@ test("reservations, payments, iCal and private administration", async (t) => {
       assert.equal((await update(wide, "0123", "network", "password", "https://other.example")).status, 403);
       assert.equal((await update(wide, "0123")).status, 400);
       assert.equal((await update("other", "0123", "net", "pass")).status, 400);
-      const response = await update(wide, "old-entry", "wifi-wide", "wifi<&>pass");
+      const response = await save(new Request("http://localhost/api/admin/arrival", { method: "POST",
+        headers: { origin: "http://localhost" }, body: JSON.stringify({ dome: wide, entry: "old-entry",
+          network: "wifi-wide", wifi: "wifi<&>pass", netflixUser: "wide@example.com", netflixPassword: "wide-pass" }) }));
       assert.equal(response.status, 200);
       assert(!JSON.stringify(await response.json()).includes("old-entry"));
       assert(!JSON.stringify(await arrivalStatus()).includes("wifi-wide"));
@@ -2863,7 +2954,7 @@ test("reservations, payments, iCal and private administration", async (t) => {
       await insert(wide);
       await insert(romantic);
       await insert(wide, -1);
-      await insert(wide, 2);
+      await insert(wide, 3);
       await insert(wide, 0, "cancelled");
       await insert(wide, 0, "confirmed", "manual");
       await insert(wide, 0, "confirmed", "tilopay", "Test");
@@ -2885,8 +2976,11 @@ test("reservations, payments, iCal and private administration", async (t) => {
       assert.equal((await cycle.json()).idle, true);
       assert.equal(emailCalls, before + 2);
       const guest = sentEmails.at(-1)!;
+      assert(!String(guest.text).includes("Domo 2"));
+      assert(!guest.attachments);
+      assert(!/foto|imagen|<img/i.test(String(guest.html)));
       assert.equal((guest.to as { address: string }).address, wide + "@example.com");
-      for (const item of ["0028", "wifi-wide", "wifi<&>pass", "3:00 p. m.", "11:00 a. m.", "google.com/maps"]) {
+      for (const item of ["0028", "wide@example.com", "wide-pass", "wifi-wide", "wifi<&>pass", "3:00 p. m.", "11:00 a. m.", "maps.app.goo.gl/V6UUmFRRkzL6UZYK9?g_st=iw", "waze.com/ul/hd1gdv15mt", "Domo 1", "deshumidificador", "antifaces", "0028#"]) {
         assert(String(guest.text).includes(item), item);
       }
       assert(!String(guest.text).includes("0017"));
@@ -2895,14 +2989,18 @@ test("reservations, payments, iCal and private administration", async (t) => {
       await Promise.all([run(), run()]);
       assert.equal(emailCalls, before + 3);
       assert(String(sentEmails.at(-1)!.text).includes("other-entry"));
+      assert(String(sentEmails.at(-1)!.text).includes("Domo 2"));
       assert(!String(sentEmails.at(-1)!.text).includes("wifi-wide"));
+      assert(!String(sentEmails.at(-1)!.text).includes("Netflix"));
       assert.equal((await sql.query("SELECT id FROM reservations WHERE arrival_email_sent_at IS NOT NULL")).rows.length, 2);
       await insert(wide, 1);
-      const tomorrow = await run();
+      assert.equal((await run()).sent, 1, "A late confirmation for tomorrow is due immediately");
+      await insert(wide, 2);
+      const twoDays = await run();
       const { rows: [clock] } = await sql.query<{ due: boolean }>(
         "SELECT (now() AT TIME ZONE 'America/Costa_Rica')::time >= time '15:00' AS due");
-      assert.equal(tomorrow.sent, clock.due ? 1 : 0);
-      if (!clock.due) assert.equal(new Date(tomorrow.next).getUTCHours(), 21);
+      assert.equal(twoDays.sent, clock.due ? 1 : 0);
+      if (!clock.due) assert.equal(new Date(twoDays.next).getUTCHours(), 21);
       await auth.logoutAdmin();
     });
   } finally {

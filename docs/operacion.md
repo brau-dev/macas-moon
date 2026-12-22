@@ -140,16 +140,31 @@ puede ser correcto; un error de base no debe confundirse con fechas libres.
 
 ## Correo de llegada
 
-En **Correo de llegada · Ingreso y Wi-Fi**, guarda la clave de ingreso, el nombre
+En **Correo de llegada · Ingreso, Wi-Fi y Netflix**, guarda la clave de ingreso, el nombre
 de red y la contraseña de Wi-Fi de cada domo. Si ambos comparten red, ingresa los
 mismos datos de Wi-Fi en ambos. Al actualizar, completa solo los campos que cambian.
 El panel muestra la última actualización y mantiene ocultos los valores guardados.
 
-El envío empieza a las **3:00 p. m. de Costa Rica del día anterior** en el siguiente
+Para incluir **Netflix** en el correo de llegada y en la prueba, introduce el
+usuario y la contraseña en cada domo que ofrezca el servicio y pulsa **Guardar**.
+Los campos vacíos conservan los valores anteriores. Para retirar la cuenta, marca
+**Eliminar los datos de Netflix de este domo al guardar** y guarda los cambios.
+
+Para comprobar el mensaje, guarda los datos del domo, pulsa **Enviar prueba** y
+confirma. Gmail recibe la solicitud de envío a la cuenta del propietario
+(`SMTP_USER`) con el asunto **[PRUEBA] Tu llegada a Macas Moon** seguido del domo.
+Incluye las claves reales guardadas y una noche de ejemplo desde pasado mañana.
+No crea reservas ni cambia los envíos programados. Comprueba la recepción en
+ese buzón. La prueba manual funciona incluso con la conciliación desactivada
+y no comprueba la ejecución automática.
+
+El envío empieza a las **3:00 p. m. de Costa Rica dos días antes de la entrada** en el siguiente
 ciclo programado. Las reservas confirmadas más tarde entran en el siguiente ciclo
 con acceso a la base, hasta finalizar el día de llegada. Quedan excluidos los
 calendarios externos, bloqueos, pruebas y reservas sin confirmar o anuladas.
-El mensaje incluye fechas, horarios, Google Maps, teléfono y las claves vigentes.
+El mensaje incluye fechas, horarios, Google Maps, Waze, teléfono y las claves vigentes, sin imágenes ni adjuntos.
+Al código de ingreso se le añade `#` si falta. Las indicaciones
+corresponden al Domo 1 (Amplio) o al Domo 2 (Romántico).
 
 Revisa el estado del correo en el listado de reservas. La marca de envío indica
 aceptación por Gmail. Si cambias una clave después del envío, comunica el cambio

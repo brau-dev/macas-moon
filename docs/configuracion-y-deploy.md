@@ -185,10 +185,11 @@ instancia y al reservar se fuerza una lectura nueva.
    `TILOPAY_EXPECTED_ENVIRONMENT=Production` y `NEXT_PUBLIC_BOOKING_TEST_MODE=false`.
    Publica el deploy y verifica la migración 0013.
 3. En **Administración → Correo de llegada**, completa los datos de cada domo.
+   Netflix es opcional. El usuario y la contraseña se guardan cifrados junto con los datos de llegada.
    Se incluyen las reservas web ya confirmadas cuya fecha de llegada aún corresponde.
    Sin la clave de cifrado los recordatorios permanecen inactivos.
 4. Revisa `arrivalsSent` y `arrivalFailures` en los registros de conciliación.
-   El proceso usa la tarea existente y una consulta indexada para hoy y mañana.
+   El proceso usa la tarea existente y una consulta indexada desde hoy hasta pasado mañana.
    Ajusta el descanso de la base si hay un envío próximo. Si falta la configuración
    de un domo o falla Gmail, reintenta en los siguientes ciclos con acceso a la base
    hasta terminar el día de llegada. No mantiene la base activa entre intentos.
