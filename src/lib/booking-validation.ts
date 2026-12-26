@@ -11,7 +11,9 @@ export function validDate(value: string) {
   return !Number.isNaN(date.valueOf()) && date.toISOString().slice(0, 10) === value;
 }
 
-export function validateStay(start: string, end: string, maxNights = 30, allowToday = false) {
+export const MAX_STAY_NIGHTS = 30;
+
+export function validateStay(start: string, end: string, maxNights = MAX_STAY_NIGHTS, allowToday = false) {
   if (!validDate(start) || !validDate(end) ||
     (allowToday ? start < todayInCostaRica() : start <= todayInCostaRica()) ||
     nightsBetween(start, end) < 1 || nightsBetween(start, end) > maxNights) {

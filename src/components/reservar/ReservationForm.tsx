@@ -413,7 +413,7 @@ export function ReservationForm({ initialDome }: ReservationFormProps) {
     "mt-2 w-full rounded-2xl border border-border bg-warm-white px-4 py-3 text-ink outline-none transition-colors duration-200 focus:border-olive-500";
 
   return (
-    <form onSubmit={onSubmit} className="relative space-y-6">
+    <form method="post" onSubmit={onSubmit} className="relative space-y-6">
       <div className="absolute -left-[10000px] h-0 w-0 overflow-hidden" aria-hidden="true">
         <label>
           Company website

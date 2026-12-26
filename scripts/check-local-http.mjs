@@ -19,6 +19,9 @@ const home = await request("/", 200);
 assert(!/href="\/admin(?:["/])/.test(await home.text()));
 const booking = await request("/reservar", 200);
 const bookingText = await booking.text();
+assert.match(bookingText, /<form[^>]*method="post"/i);
+assert.match(booking.headers.get("content-security-policy") ?? "", /script-src-attr 'none'/);
+assert.match(booking.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
 assert(bookingText.includes("Continuar al pago"), "Compila con NEXT_PUBLIC_BOOKING_TEST_MODE=false para esta comprobación de pago.");
 assert(bookingText.includes('name="acceptedPolicies"'));
 for (const path of ["/condiciones-reserva", "/privacidad"]) {
@@ -31,6 +34,7 @@ for (const method of ["GET", "POST"]) {
 }
 await request("/admin", 307);
 const login = await request("/admin/login", 200);
+assert.match(await login.text(), /<form[^>]*method="post"/i);
 assert.match(login.headers.get("cache-control") ?? "", /no-store/);
 assert.equal(login.headers.get("referrer-policy"), "no-referrer");
 assert.match(login.headers.get("x-robots-tag") ?? "", /noindex/);
@@ -48,6 +52,8 @@ for (const [origin, status] of [[base.origin, 401], ["https://attacker.invalid",
     body: JSON.stringify({ action: "resolve-payment-issue", acknowledged: true }),
   });
 }
+await request("/api/pricing/domo-amplio?start=2034-01-01&end=2034-02-01", 400);
+await request("/api/pricing/domo-amplio?start=2020-01-01&end=2020-01-02", 400);
 const pricing = await request("/api/pricing", 200);
 assert.match(pricing.headers.get("cache-control") ?? "", /no-store/);
 const values = await pricing.json();

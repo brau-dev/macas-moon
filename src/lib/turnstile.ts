@@ -12,11 +12,11 @@ export async function verifyBookingChallenge(token: unknown) {
   const response = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ secret, response: token }),
-    cache: "no-store", signal: AbortSignal.timeout(8_000),
+    cache: "no-store", redirect: "error", signal: AbortSignal.timeout(8_000),
   });
   if (!response.ok) throw new BookingError("No se pudo verificar la seguridad del pago.", 503);
   const result = await response.json() as { success?: boolean; hostname?: string; action?: string };
-  if (!result.success || result.action !== "booking" || result.hostname !== new URL(siteUrl).hostname) {
+  if (result?.success !== true || result.action !== "booking" || result.hostname !== new URL(siteUrl).hostname) {
     throw new BookingError("Verificación de seguridad inválida. Intenta de nuevo.", 400);
   }
 }

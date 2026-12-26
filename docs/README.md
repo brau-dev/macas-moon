@@ -21,29 +21,24 @@ noche: una estancia del 10 al 11 ocupa y cobra solo la noche del 10.
 
 ## Entorno de trabajo
 
-Rama `feature/reservas`, proyecto Netlify **macasmoon-reservas-testing**, URL
-**https://macasmoon-reservas-testing.netlify.app**. Ambos domos requieren pago;
-El maestro local está preparado para **Production** por solicitud del propietario
-del 16 de noviembre de 2026. Esto no activa el modo real en el portal de Tilopay
-ni actualiza por sí solo Netlify. El destino de producción indicado es
-**https://macasmoonglampings.com**. El propietario realizará el push a `main`,
-que ya está vinculado al despliegue de ese dominio.
-El nombre del proyecto no determina el entorno de los pagos.
-Los commits, pushes y despliegues los realiza el propietario. La preparación
-actual permanece en `feature/reservas`; el propietario integrará y publicará en `main`.
+El sitio de pruebas es **https://macasmoon-reservas-testing.netlify.app**.
+La rama `main` está vinculada al despliegue de **https://macasmoonglampings.com**.
+El propietario realiza los commits, los pushes y los despliegues. El nombre del
+proyecto no determina el entorno de los pagos.
 
-El propietario indica que el sitio principal aún no está activo y que utiliza la
-URL de pruebas. El proyecto estuvo pausado anteriormente: verificar su estado en
-Netlify antes de interpretar un 404. El 16 de noviembre de 2026, `check:published`
-recibió HTTP 404 en `/api/pricing`; no permitió comprobar la revisión, variables ni
-migraciones publicadas. No se atribuyó esa respuesta a un fallo del código.
+El 25 de diciembre de 2026 pasaron las ocho lecturas públicas de
+`npm run check:published` sobre el dominio principal. Se tomaron como referencia
+las tarifas publicadas porque no había un archivo local `.env.netlify`. Esta
+comprobación cubre el formulario de acceso, precios, disponibilidad y las dos
+exportaciones iCal. La versión desplegada y el modo del comercio siguen
+pendientes de verificación.
 
 ## Cómo funciona una reserva
 
 1. La web combina las noches locales con los iCal de Airbnb y Expedia de cada domo.
    Antes de reservar, vuelve a consultar ambas fuentes; si alguna falla, no acepta
    nuevas reservas ni bloqueos manuales.
-2. El huésped elige fechas y consulta el total antes de escribir sus datos y pagar.
+2. El huésped elige entre 1 y 30 noches a partir de mañana y consulta el total.
    El calendario público no muestra precios diarios; el administrador sí.
 3. El servidor comprueba precio, moneda, capacidad y disponibilidad. Las noches
    se asignan en una transacción con restricción única por domo y noche.
@@ -101,6 +96,14 @@ Una conversación de WhatsApp no bloquea noches por sí sola.
 
 ## Estado y condiciones para lanzar
 
+**Revisión local del 25 de diciembre de 2026.** En PostgreSQL 17, tres solicitudes
+para el mismo domo y noches dieron una sola asignación. Si la retención vence
+mientras la confirmación espera el bloqueo de la fila, se rechaza la confirmación.
+En el navegador se probó un rechazo, un reintento y el retorno con proveedores
+simulados. El correo de prueba se recibió en un servidor SMTP local.
+El formulario envía el total y la moneda de la cotización. Después del despliegue,
+quien tenga abierta la versión anterior debe recargar la página antes de continuar.
+
 **Preparación de producción, 16 de noviembre de 2026:** se actualizaron Next.js
 y su configuración ESLint a 16.4.5, Nodemailer a 10.6.0 y dependencias afectadas
 de desarrollo. `npm audit fix` terminó sin vulnerabilidades conocidas. Referencia:
@@ -110,7 +113,7 @@ que las migraciones, el respaldo programado y los correos funcionen en Netlify.
 La conexión Neon disponible en esta revisión corresponde a otro proyecto;
 no se consultó ni modificó su base para validar Macas Moon.
 
-**Última validación local, 16 de noviembre de 2026:** 98 pruebas, lint,
+**Validación local anterior, 16 de noviembre de 2026:** 98 pruebas, lint,
 TypeScript, compilación, auditoría de exposición sin hallazgos y comprobaciones
 HTTP aisladas. Las pruebas utilizan PostgreSQL embebido y proveedores simulados;
 no certifican el comercio publicado, entrega real de correo ni liquidación bancaria.

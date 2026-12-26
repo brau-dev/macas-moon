@@ -29,7 +29,7 @@ export function AdminCancellationDialog({ target, domeName, busy, error, onClose
   return <dialog ref={dialog} aria-labelledby="cancellation-title" aria-describedby="cancellation-description" onCancel={(event) => {
     event.preventDefault(); if (!busy) onClose();
   }} className="fixed inset-0 m-auto max-h-[90vh] w-[calc(100%_-_2rem)] max-w-xl overflow-y-auto rounded-2xl border border-border bg-warm-white p-6 text-ink shadow-xl backdrop:bg-black/40">
-    <form onSubmit={async (event) => {
+    <form method="post" onSubmit={async (event) => {
       event.preventDefault();
       if (busy) return;
       await onConfirm({ action: "cancel", dome: target.dome, reason, acknowledged, acknowledgeNoRefund, start, end });

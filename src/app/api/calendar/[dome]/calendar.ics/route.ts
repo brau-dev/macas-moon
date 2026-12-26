@@ -15,8 +15,9 @@ export async function GET(_request: Request, context: { params: Promise<{ dome: 
   try {
     const { rows } = await getPool().query<{ id: string; start: string; end: string }>(`
       SELECT id, to_char(check_in,'YYYYMMDD') AS start, to_char(check_out,'YYYYMMDD') AS end
-      FROM reservations WHERE dome = $1 AND
-      status = 'confirmed'`, [dome]);
+      FROM reservations WHERE dome = $1 AND status = 'confirmed'
+        AND check_out > (now() AT TIME ZONE 'America/Costa_Rica')::date
+      ORDER BY check_in`, [dome]);
     const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
     const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Macas Moon//Reservas//ES",
       "CALSCALE:GREGORIAN", "METHOD:PUBLISH", "X-WR-CALNAME:Macas Moon - " + dome,

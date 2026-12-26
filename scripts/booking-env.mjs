@@ -1,3 +1,4 @@
+import { isDemoTurnstileKey } from "../src/lib/turnstile-config.mjs";
 import { missingEmailConfig } from "../src/lib/gmail-config.mjs";
 import { classifyNetlifyEnv } from "./netlify-env-policy.mjs";
 
@@ -75,6 +76,7 @@ export function validateBookingEnv(values, { production = false } = {}) {
   }
   const freeTest = get("NEXT_PUBLIC_BOOKING_TEST_MODE") === "true";
   if (freeTest) {
+    requireFlag("TILOPAY_EXPECTED_ENVIRONMENT", "Test");
     requireFlag("TILOPAY_CHECKOUT_ENABLED", "false");
     requireFlag("BOOKING_RECONCILE_ENABLED", "false");
     if (!/^[A-Za-z0-9_-]{24,}$/.test(get("BOOKING_TEST_SECRET") ?? "")) errors.push("BOOKING_TEST_SECRET debe tener al menos 24 caracteres seguros.");
@@ -83,9 +85,7 @@ export function validateBookingEnv(values, { production = false } = {}) {
     requireFlag("TILOPAY_CHECKOUT_ENABLED", "true");
     for (const key of ["TILOPAY_API_USER", "TILOPAY_API_PASSWORD", "TILOPAY_API_KEY", "NEXT_PUBLIC_TURNSTILE_SITE_KEY",
       "TURNSTILE_SECRET_KEY", "ADMIN_USERNAME", "ADMIN_PASSWORD_HASH"]) requireValue(key);
-    const dummySiteKeys = new Set(["1x00000000000000000000AA", "2x00000000000000000000AB", "1x00000000000000000000BB", "2x00000000000000000000BB", "3x00000000000000000000FF"]);
-    const dummySecrets = new Set(["1x0000000000000000000000000000000AA", "2x0000000000000000000000000000000AA", "3x0000000000000000000000000000000AA"]);
-    if (dummySiteKeys.has(get("NEXT_PUBLIC_TURNSTILE_SITE_KEY")) || dummySecrets.has(get("TURNSTILE_SECRET_KEY"))) {
+    if (isDemoTurnstileKey(get("NEXT_PUBLIC_TURNSTILE_SITE_KEY")) || isDemoTurnstileKey(get("TURNSTILE_SECRET_KEY"))) {
       errors.push("Turnstile debe usar las claves del widget del sitio, no las claves públicas de demostración, incluso con Tilopay en Test.");
     }
     for (const key of missingEmailConfig(Object.fromEntries(values))) errors.push(`${key}: configura Gmail y su contraseña de aplicación de 16 caracteres (no tu contraseña normal).`);

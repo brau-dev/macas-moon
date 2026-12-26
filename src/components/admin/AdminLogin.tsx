@@ -13,7 +13,7 @@ export function AdminLogin({ configured }: { configured: boolean }) {
     const fields = new FormData(event.currentTarget);
     setBusy(true); setError("");
     try {
-      const response = await fetch("/api/admin/login", { method: "POST", headers: { "Content-Type": "application/json" },
+      const response = await fetch("/api/admin/login", { method: "POST", redirect: "error", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ username: fields.get("username"), password: fields.get("password") }) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? "No se pudo iniciar sesión.");
@@ -26,7 +26,7 @@ export function AdminLogin({ configured }: { configured: boolean }) {
     <p className="mt-3 text-sm text-muted">Introduce tu usuario y contraseña para gestionar el calendario.</p>
     {!configured ? <p role="alert" className="mt-5 rounded-xl bg-amber-50 p-4 text-sm text-amber-900">
       El acceso administrativo no está disponible. Contacta al responsable del sitio.</p> : null}
-    <form onSubmit={submit} className="mt-7 space-y-5 rounded-2xl border border-border bg-warm-white p-6">
+    <form method="post" onSubmit={submit} className="mt-7 space-y-5 rounded-2xl border border-border bg-warm-white p-6">
       <label className="block text-sm font-medium">Usuario
         <input required name="username" autoComplete="username" maxLength={100}
           className="mt-2 w-full rounded-xl border border-border p-3" /></label>

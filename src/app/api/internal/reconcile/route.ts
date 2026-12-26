@@ -15,6 +15,8 @@ export const dynamic = "force-dynamic";
 // Keep fast retries while an open link or an authenticated payment attempt
 // still needs attention. A closed link with no known attempt gets one check
 // after closure/expiry and then hourly reviews within the same seven days.
+// Align routine checks to UTC hour boundaries so links closed at different
+// minutes share one database wake-up. The first follow-up can be earlier.
 const paymentQueue = `WITH candidates AS (
   SELECT id, status, created_at, payment_checked_at, payment_link_checked_at,
     GREATEST(payment_link_closed_at, cancelled_at, CASE WHEN status = 'expired' AND expires_at <= now()
@@ -28,6 +30,7 @@ const paymentQueue = `WITH candidates AS (
     AND status IN ('pending','expired','cancelled')
 ), priorities AS (
   SELECT *, (status = 'pending' OR verify_late) AS verify_payment,
+    (payment_checked_at IS NULL OR payment_checked_at < last_transition) AS first_review,
     (status = 'pending' OR open_link OR (verify_late AND EXISTS (
       SELECT 1 FROM reservation_payment_attempts AS attempt WHERE attempt.reservation_id = candidates.id
     ))) AS urgent,
@@ -37,11 +40,8 @@ const paymentQueue = `WITH candidates AS (
   WHERE status = 'pending' OR open_link OR verify_late
 ), queue AS (
   SELECT *, CASE
-    WHEN (urgent AND verify_payment) OR close_link THEN now()
-    WHEN verify_payment AND NOT urgent THEN CASE
-      WHEN payment_checked_at IS NULL OR payment_checked_at < last_transition THEN now()
-      ELSE payment_checked_at + interval '1 hour'
-    END
+    WHEN close_link OR (verify_payment AND (urgent OR first_review)) THEN now()
+    WHEN verify_payment THEN date_trunc('hour', payment_checked_at, 'UTC') + interval '1 hour'
   END AS due_at
   FROM priorities
 )`;
@@ -66,7 +66,9 @@ export async function POST(request: Request) {
     if (store) {
       const snapshot = await store.getWithMetadata(activityKey, { type: "json" });
       const idleUntil = snapshot?.data?.idleUntil;
-      if (typeof idleUntil === "number" && idleUntil > Date.now()) {
+      const now = Date.now();
+      // A malformed hint must never suppress the recovery sweep.
+      if (typeof idleUntil === "number" && idleUntil > now && idleUntil <= now + IDLE_RECONCILIATION_MS) {
         return new Response(null, { status: 204 });
       }
       activity = store;
@@ -85,7 +87,7 @@ export async function POST(request: Request) {
     const pending = await getPool().query<{ id: string; verify_payment: boolean; close_link: boolean }>(
       `${paymentQueue}
        SELECT id, verify_payment, close_link FROM queue WHERE due_at <= now()
-       ORDER BY CASE WHEN status = 'pending' THEN 0 WHEN urgent THEN 1 ELSE 2 END,
+       ORDER BY CASE WHEN status = 'pending' THEN 0 WHEN urgent THEN 1 WHEN first_review THEN 2 ELSE 3 END,
          CASE WHEN verify_payment THEN payment_checked_at ELSE payment_link_checked_at END ASC NULLS FIRST,
          created_at, id LIMIT 20`, [environment]);
     const emailConfigured = missingEmailConfig(process.env).length === 0;

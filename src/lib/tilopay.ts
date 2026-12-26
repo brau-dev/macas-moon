@@ -1,6 +1,7 @@
 import "server-only";
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { getPool, savePaymentLink, type Booking } from "@/lib/booking-db";
+import { BookingError } from "@/lib/booking-error";
 import { CheckoutError, checkoutStep, paymentLinkDiagnostic, type CheckoutStage } from "@/lib/checkout-error";
 import { logServerError } from "@/lib/safe-log";
 import { trustedTilopayPaymentUrl } from "@/lib/tilopay-payment-url";
@@ -19,8 +20,12 @@ async function api<T>(path: string, body: object | null, bearer?: string): Promi
       headers: { "Content-Type": "application/json", ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}) },
       body: body === null ? undefined : JSON.stringify(body),
       cache: "no-store",
+      redirect: "error",
       signal: AbortSignal.timeout(12_000),
     });
+    // A revoked token can outlive its validity in a warm function. Refresh on
+    // the next operation without replaying a possibly non-idempotent request.
+    if (response.status === 401 && bearer && cachedToken?.value === bearer) cachedToken = undefined;
     // GET detail paths contain the merchant key: never put them in logs/errors.
     if (!response.ok) throw new CheckoutError(stage, "http", { upstreamStatus: response.status });
     let result: unknown;
@@ -45,8 +50,10 @@ let cachedToken: { fingerprint: string; value: string; expires: number } | undef
 let tokenRequest: { fingerprint: string; promise: Promise<string> } | undefined;
 
 async function token() {
-  const { user, password } = credentials();
-  const fingerprint = createHash("sha256").update(`${user}\0${password}`).digest("hex");
+  const { user, password, key } = credentials();
+  const fingerprint = createHash("sha256").update(JSON.stringify([
+    user, password, key, process.env.TILOPAY_EXPECTED_ENVIRONMENT,
+  ])).digest("hex");
   if (cachedToken?.fingerprint === fingerprint && cachedToken.expires > Date.now()) return cachedToken.value;
   if (tokenRequest?.fingerprint === fingerprint) return tokenRequest.promise;
   const promise = (async () => {
@@ -95,9 +102,17 @@ export async function createPaymentUrl(booking: Booking, siteUrl: string) {
   if (!Number.isSafeInteger(result.id) || result.id! <= 0) {
     throw new CheckoutError("tilopay_link", "invalid_response");
   }
+  const linkId = String(result.id);
+  const payable = await checkoutStep("payment_link_save", () => savePaymentLink(booking.id, linkId));
+  if (!payable) {
+    // Closure rechecks current state and claims the link across instances.
+    // The worker will retry if the provider is temporarily unavailable.
+    try { await closeInactivePaymentLink({ ...booking, payment_link_id: linkId }); }
+    catch (error) { logServerError("Inactive checkout link cleanup failed", error); }
+    throw new BookingError("La reserva ya no está disponible para el pago. Revisa las fechas elegidas.", 409);
+  }
   const url = trustedTilopayPaymentUrl(result.url);
   if (!url) throw new CheckoutError("tilopay_link", "invalid_payment_url");
-  await checkoutStep("payment_link_save", () => savePaymentLink(booking.id, String(result.id)));
   return url;
 }
 

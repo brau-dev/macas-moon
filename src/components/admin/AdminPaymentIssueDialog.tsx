@@ -24,7 +24,7 @@ export function AdminPaymentIssueDialog({ target, domeName, busy, error, onClose
   return <dialog ref={dialog} aria-labelledby="payment-issue-title" aria-describedby="payment-issue-description"
     onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}
     className="fixed inset-0 m-auto max-h-[90vh] w-[calc(100%_-_2rem)] max-w-xl overflow-y-auto rounded-2xl border border-border bg-warm-white p-6 text-ink shadow-xl backdrop:bg-black/40">
-    <form onSubmit={async (event) => {
+    <form method="post" onSubmit={async (event) => {
       event.preventDefault();
       if (busy || !acknowledged || note.trim().length < 3 || !target.paymentIssue) return;
       await onConfirm({ action: "resolve-payment-issue", dome: target.dome,

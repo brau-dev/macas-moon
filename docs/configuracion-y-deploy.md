@@ -19,6 +19,7 @@ Abrir `/reservar` o `/admin/login` en `http://localhost:3000`.
 
 La vía gratuita se conserva solo para pruebas deliberadas en localhost durante
 desarrollo o en un sitio Netlify separado permitido por el servidor: habilitar
+`BOOKING_ENABLED=true`, `TILOPAY_EXPECTED_ENVIRONMENT=Test` y
 `NEXT_PUBLIC_BOOKING_TEST_MODE=true`, definir `BOOKING_TEST_SECRET` de al menos
 24 caracteres seguros y poner `TILOPAY_CHECKOUT_ENABLED=false` y
 `BOOKING_RECONCILE_ENABLED=false`. Mantener las demás variables de reserva, precios
@@ -108,7 +109,7 @@ La base real es PostgreSQL. `netlify/database/migrations/` contiene instruccione
 SQL para el sistema nativo de Netlify; `db/` mantiene copias para aplicación manual.
 No son dos bases ni archivos con las reservas. En una base nueva aplicar en orden
 **0001 a 0010, 0012 y 0013**; en una existente, solo las pendientes.
-Para instalación manual usar los archivos equivalentes `001` a `010` y `012` de `db/`.
+Para instalación manual usar los archivos equivalentes `001` a `010`, `012` y `013` de `db/`.
 La numeración conserva un salto porque se retiró una integración que no se desplegó.
 
 | Migraciones | Qué incorporan |
@@ -152,8 +153,10 @@ de origen desconocido. La 0010 no recupera identidades de enlaces ya eliminados.
 La función programada llama a la ruta privada de conciliación cada 5 minutos.
 Los pagos pendientes, los enlaces sin cerrar y los cobros con un intento
 autenticado que aún requieren verificación mantienen ese ritmo. Tras el cierre o
-vencimiento, los enlaces cerrados sin un intento registrado se revisan una vez
-y después como máximo una vez por hora, dentro de la ventana de siete días.
+vencimiento, los enlaces cerrados sin intentos registrados se revisan en el
+siguiente ciclo. Las revisiones posteriores se agrupan al inicio de cada hora
+UTC dentro de la ventana de siete días. El primer intervalo puede durar menos
+de una hora.
 El retorno de Tilopay, el webhook y las acciones del administrador verifican de
 inmediato. Los correos de confirmación se intentan al confirmar. Si el envío falla, tienen
 prioridad durante los primeros 15 minutos y después se reintentan en los

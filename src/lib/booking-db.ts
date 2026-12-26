@@ -142,15 +142,25 @@ export async function getBooking(id: string): Promise<Booking | null> {
 }
 
 export async function confirmBooking(id: string) {
-  const result = await getPool().query<Booking>(`UPDATE reservations
-    SET status = 'confirmed', confirmed_at = now(), expires_at = NULL
-    WHERE id = $1 AND status = 'pending' AND expires_at > now()
+  // now() is fixed when the transaction starts. Acquire the row first so a
+  // wait on another operation cannot extend the hold beyond its deadline.
+  const result = await getPool().query<Booking>(`WITH locked AS MATERIALIZED (
+      SELECT id, expires_at FROM reservations WHERE id = $1 AND status = 'pending' FOR UPDATE
+    )
+    UPDATE reservations SET status = 'confirmed', confirmed_at = clock_timestamp(), expires_at = NULL
+    WHERE id = (SELECT id FROM locked WHERE expires_at > clock_timestamp())
     RETURNING ${bookingColumns}`, [id]);
   return result.rows[0] ?? null;
 }
 
 export async function savePaymentLink(id: string, linkId: string) {
-  await getPool().query("UPDATE reservations SET payment_link_id = $2 WHERE id = $1 AND status = 'pending'", [id, linkId]);
+  // A cancellation can commit while Tilopay creates the link. Keep its ID for
+  // closure, but check both deadlines under the same lock before exposing it.
+  const { rows } = await getPool().query<{ payable: boolean }>(`UPDATE reservations SET payment_link_id = $2
+    WHERE id = $1 AND payment_provider = 'tilopay' AND payment_link_id IS NULL
+    RETURNING status = 'pending' AND expires_at > clock_timestamp()
+      AND COALESCE(payment_link_expires_at, expires_at) > clock_timestamp() AS payable`, [id, linkId]);
+  return rows[0]?.payable === true;
 }
 
 export async function recordPaymentCheck(id: string, issue: string | null = null) {
@@ -171,7 +181,8 @@ export async function expireBooking(id: string) {
 export async function getLocalBlocked(dome: string): Promise<OccupiedRange[]> {
   const result = await getPool().query<{ start: string; end: string }>(`
     SELECT check_in::text AS start, check_out::text AS end FROM reservations
-    WHERE dome = $1 AND (status = 'confirmed' OR (status = 'pending' AND expires_at > now()))`, [dome]);
+    WHERE dome = $1 AND check_out > (now() AT TIME ZONE 'America/Costa_Rica')::date
+      AND (status = 'confirmed' OR (status = 'pending' AND expires_at > now()))`, [dome]);
   return result.rows;
 }
 

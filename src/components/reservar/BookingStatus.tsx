@@ -10,6 +10,10 @@ type Status = { id: string; status: string; dome: string; checkIn: string; check
 
 export function BookingStatus() {
   const id = useSearchParams().get("id");
+  return <ReservationStatus key={id} id={id} />;
+}
+
+function ReservationStatus({ id }: { id: string | null }) {
   const [status, setStatus] = useState<Status | null>(null);
   const [error, setError] = useState("");
   const [testSecret, setTestSecret] = useState("");
@@ -33,6 +37,7 @@ export function BookingStatus() {
         const response = await fetch(`/api/reservations/${id}`, { cache: "no-store", signal: controller.signal });
         const result = await response.json();
         if (!response.ok) {
+          if (response.status === 400 || response.status === 404) done = true;
           const reference = typeof result.requestId === "string" && /^[a-f0-9-]{36}$/.test(result.requestId)
             ? ` Referencia de soporte: ${result.requestId}.` : "";
           throw new Error((result.error ?? "No se pudo verificar el estado del pago. No vuelvas a pagar si Tilopay ya lo aprobó.") + reference);
@@ -71,7 +76,7 @@ export function BookingStatus() {
     {!id ? <p className="mt-4 text-muted">No se proporcionó un número de reserva.</p> : null}
     {id && !validReservationId(id) ? <p role="alert" className="mt-4 text-red-700">El número de reserva no es válido.</p> : null}
     {error ? <p role="alert" className="mt-4 text-red-700">{error}</p> : null}
-    {id ? <button type="button" onClick={() => setRefreshVersion((value) => value + 1)}
+    {id && validReservationId(id) ? <button type="button" onClick={() => setRefreshVersion((value) => value + 1)}
       className="mt-4 text-sm font-medium text-olive-800 underline">Actualizar estado</button> : null}
     {!status && id && validReservationId(id) ? <p className="mt-4 text-muted">
       {error ? "La reserva aún no está confirmada. Conserva su identificador y no repitas un pago aprobado." : "Verificando el pago…"}

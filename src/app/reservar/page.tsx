@@ -1,8 +1,6 @@
 import type { Metadata } from "next";
 import { DirectBookingForm } from "@/components/reservar/DirectBookingForm";
 import { Container } from "@/components/ui/Container";
-import { getDome } from "@/data/domes";
-import { isDomeActive } from "@/lib/active-domes";
 import { createPageMetadata } from "@/lib/seo";
 
 export const metadata: Metadata = createPageMetadata({
@@ -24,7 +22,6 @@ export default async function ReservarPage({ searchParams }: {
           Continúa al pago seguro para finalizar tu solicitud. Recibirás la confirmación y
           los detalles de tu estadía por correo cuando verifiquemos la operación.
         </p>
-        {domo && isDomeActive(domo) && getDome(domo) ? <p className="mt-6 text-sm text-olive-800">Seleccionado: {getDome(domo)?.name}</p> : null}
       </div>
       <div className="rounded-[24px] border border-border-soft bg-warm-white p-5 shadow-soft sm:rounded-[28px] sm:p-8">
         <DirectBookingForm key={domo ?? "all"} initialDome={domo} />

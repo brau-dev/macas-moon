@@ -19,7 +19,7 @@ export function DomeVideoSection({ dome }: { dome: Dome }) {
               title={t(dome.video.title)}
               className="absolute inset-0 h-full w-full"
               loading="lazy"
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+              allow="encrypted-media; picture-in-picture"
               referrerPolicy="strict-origin-when-cross-origin"
               allowFullScreen
             />

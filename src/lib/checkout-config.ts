@@ -1,10 +1,13 @@
 import "server-only";
+import { isDemoTurnstileKey } from "@/lib/turnstile-config.mjs";
 import { BookingError } from "@/lib/booking-error";
 
 export function missingCheckoutConfig() {
-  const keys = ["TILOPAY_API_USER", "TILOPAY_API_PASSWORD", "TILOPAY_API_KEY",
-    "NEXT_PUBLIC_TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY"];
+  const keys = ["TILOPAY_API_USER", "TILOPAY_API_PASSWORD", "TILOPAY_API_KEY"];
   const missing = keys.filter((key) => !process.env[key]?.trim());
+  for (const key of ["NEXT_PUBLIC_TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY"]) {
+    if (!process.env[key]?.trim() || isDemoTurnstileKey(process.env[key])) missing.push(key);
+  }
   if (!["Test", "Production"].includes(process.env.TILOPAY_EXPECTED_ENVIRONMENT ?? "")) missing.push("TILOPAY_EXPECTED_ENVIRONMENT");
   if (process.env.TILOPAY_EXPECTED_ENVIRONMENT === "Production") {
     if (process.env.BOOKING_RECONCILE_ENABLED !== "true") missing.push("BOOKING_RECONCILE_ENABLED");

@@ -61,7 +61,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="es" className={`${lora.variable} ${nunito.variable} h-full`}>
+    <html lang="es" data-scroll-behavior="smooth" className={`${lora.variable} ${nunito.variable} h-full`}>
       <body className="flex min-h-full flex-col bg-warm-white font-sans text-main antialiased">
         <JsonLd data={websiteJsonLd()} />
         <LanguageProvider>

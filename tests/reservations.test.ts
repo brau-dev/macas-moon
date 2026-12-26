@@ -27,7 +27,7 @@ test("fonts are bundled with their licenses and never require the Google font lo
   }
 });
 
-test("admin offers a separate arrival test button only for configured domes", async () => {
+test("arrival test buttons stay visible outside collapsed settings and require saved credentials", async () => {
   const { createElement } = await import("react");
   const { renderToStaticMarkup } = await import("react-dom/server");
   const { AdminArrival } = await import("../src/components/admin/AdminArrival");
@@ -38,8 +38,17 @@ test("admin offers a separate arrival test button only for configured domes", as
   assert.equal(html.match(/name="netflixUser"/g)?.length, 2);
   assert.equal(html.match(/name="netflixPassword"/g)?.length, 2);
   assert.equal(html.match(/name="removeNetflix"/g)?.length, 1);
-  assert.equal(html.match(/>Enviar prueba</g)?.length, 1);
-  assert.match(html, /<button type="button"[^>]*>Enviar prueba/);
+  const visible = html.replace(/<details\b[\s\S]*?<\/details>/g, "");
+  const buttons = visible.match(/<button type="button"[^>]*>Enviar correo de prueba<\/button>/g) ?? [];
+  assert.equal(buttons.length, 2);
+  assert(!buttons[0].includes("disabled="));
+  assert(buttons[1].includes("disabled="));
+  assert(visible.includes("Guarda los datos"));
+  const unavailable = renderToStaticMarkup(createElement(AdminArrival, {
+    domes: [{ slug: "domo-amplio", name: "Amplio" }], saved: {}, error: "Falta configurar la clave.", enabled: false,
+  }));
+  assert.match(unavailable, /<button type="button"[^>]*disabled=""[^>]*>Enviar correo de prueba/);
+  assert(!unavailable.includes("<input"));
 });
 
 test("public calendar shows availability without daily prices; quotes load only for the selected stay", async () => {
@@ -58,7 +67,7 @@ test("public calendar shows availability without daily prices; quotes load only 
     for (const text of ["USD", "$", "Precios por noche", "/noche"]) assert(!html.includes(text));
   }
   const source = readFileSync("src/components/reservar/DirectBookingForm.tsx", "utf8");
-  assert(source.includes("useNightlyPricing(activeDome, checkIn, checkOut, refreshVersion)"));
+  assert(source.includes('useNightlyPricing(canQuote ? activeDome : "", checkIn, checkOut, refreshVersion)'));
   assert(!source.includes("monthPrices"));
   assert.equal((source.match(/useNightlyPricing\(/g) ?? []).length, 1, "Do not fetch an unused whole month of prices.");
   assert(source.includes("Ver precio de cada noche")); assert(source.includes("Total de la estadía:"));
@@ -509,7 +518,7 @@ test("reservations, payments, iCal and private administration", async (t) => {
     let paidBookingId = "";
     const payload = (start: string, end: string) => ({ dome: "domo-amplio", checkIn: start, checkOut: end,
       guests: 2, name: "Test Guest", email: "guest@example.com", phone: "+50688888888", country: "CR",
-      expectedAmountCents: Math.round((Date.parse(end) - Date.parse(start)) / 86_400_000) * 12500,
+      expectedCurrency: "USD", expectedAmountCents: Math.round((Date.parse(end) - Date.parse(start)) / 86_400_000) * 12500,
       turnstileToken: "fixture", acceptedPolicies: true, policyVersion: bookingPolicyVersion });
     const exportIcs = async () => (await exportRoute.GET(new Request("http://localhost/api/calendar"),
       { params: Promise.resolve({ dome: "domo-amplio" }) })).text();
@@ -676,11 +685,27 @@ test("reservations, payments, iCal and private administration", async (t) => {
       process.env.NEXT_PUBLIC_BOOKING_TEST_MODE = "true";
       const environment = process.env.TILOPAY_EXPECTED_ENVIRONMENT;
       try {
+        delete process.env.TILOPAY_EXPECTED_ENVIRONMENT;
+        await assert.rejects(service.startReservation(payload("2028-07-01", "2028-07-02"), testKey, "http://localhost"), { status: 403 });
         // Misconfigured free-test flags must never bypass payment in Production.
         process.env.TILOPAY_EXPECTED_ENVIRONMENT = "Production";
         await assert.rejects(service.startReservation(payload("2028-07-01", "2028-07-02"), testKey, "http://localhost"), { status: 403 });
         assert.equal((await sql.query("SELECT id FROM reservations WHERE check_in='2028-07-01'")).rows.length, 0);
       } finally { process.env.TILOPAY_EXPECTED_ENVIRONMENT = environment; }
+    });
+    await t.test("invalid guest fields or an obsolete currency cannot initiate a payment or wake Postgres", async () => {
+      const data = payload("2034-09-10", "2034-09-12");
+      const before = executedSql.length;
+      const linksBefore = createdPayments;
+      for (const fields of [{ guests: true }, { guests: [2] }, { name: "Nombre\nOtro" }, { phone: "sin telefono" },
+        { email: "a\0b@example.com" }, { expectedAmountCents: -1 }]) {
+        await assert.rejects(service.startReservation({ ...data, ...fields }, null, "https://fixture.netlify.app"), { status: 400 });
+      }
+      for (const expectedCurrency of ["EUR", undefined]) {
+        await assert.rejects(service.startReservation({ ...data, expectedCurrency }, null, "https://fixture.netlify.app"), { status: 409 });
+      }
+      assert.equal(createdPayments, linksBefore);
+      assert.equal(executedSql.length, before);
     });
     await t.test("incomplete checkout cannot allocate nights or create a payment link", async () => {
       const before = createdPayments;
@@ -1055,9 +1080,65 @@ test("reservations, payments, iCal and private administration", async (t) => {
     });
     await t.test("failed external calendar stops bookings and manual blocks", async () => {
       feedFailure = true;
+      const queries = executedSql.length;
       await assert.rejects(service.startReservation(payload("2028-09-01", "2028-09-02"), testKey, "http://localhost"), { status: 503 });
       await assert.rejects(manual.createManualBlock({ dome: "domo-amplio", checkIn: "2028-09-01", checkOut: "2028-09-02", note: "test" }), { status: 503 });
+      assert.equal(executedSql.length, queries, "Incomplete external calendars should not wake Postgres");
       feedFailure = false;
+    });
+    await t.test("iCal durations preserve all nights, ignore alarm durations and reject ambiguous events", () => {
+      const parse = (fields: string) => ical.parseIcal(`BEGIN:VCALENDAR\nBEGIN:VEVENT\n${fields}\nEND:VEVENT\nEND:VCALENDAR`);
+      const start = "DTSTART;VALUE=DATE:20280228";
+      assert.deepEqual(parse(start), [{ start: "2028-02-28", end: "2028-02-29" }]);
+      assert.deepEqual(parse(start + "\nDURATION:P3\r\n D\nBEGIN:VALARM\nDURATION:PT5M\nEND:VALARM"),
+        [{ start: "2028-02-28", end: "2028-03-02" }]);
+      assert.deepEqual(parse(start + "\nduration:P1W"), [{ start: "2028-02-28", end: "2028-03-06" }]);
+      assert.deepEqual(parse("DTSTART;VALUE=DATE-TIME:20280228T140000\nDTEND:20280228T180000"),
+        [{ start: "2028-02-28", end: "2028-02-29" }]);
+      assert.deepEqual(parse(start + "\nSTATUS:CANCELLED"), []);
+      assert.deepEqual(parse(start + "\nRRULE:FREQ=YEARLY\nTRANSP:TRANSPARENT"), []);
+      assert.deepEqual(ical.parseIcal("BEGIN:VCALENDAR\nBEGIN:VTIMEZONE\nBEGIN:STANDARD\nRRULE:FREQ=YEARLY\nEND:STANDARD\nEND:VTIMEZONE\nEND:VCALENDAR"), []);
+      for (const field of ["DURATION:PT72H", "DURATION:P0D", "DURATION:P2D\nDTEND:20280301", "DTEND:20280227",
+        "DTEND:20280228", "DTEND:20280230", "DTEND:20280301BAD", "DTEND:20280301T280000", "DTSTART:20280229",
+        "RRULE:FREQ=WEEKLY", "RDATE:20280303", "BEGIN:VEVENT", "END:VALARM"]) {
+        assert.throws(() => parse(start + "\n" + field), /iCal/, field);
+      }
+      assert.throws(() => ical.parseIcal("BEGIN:VCALENDAR\nBEGIN:VEVENT\nEND:VCALENDAR"), /iCal/);
+      assert.throws(() => ical.parseIcal("BEGIN:VCALENDAR\nDTSTART:20280303\nEND:VCALENDAR"), /iCal/);
+    });
+    await t.test("checkout refreshes imported stays before payment and refuses unsupported recurrence", async () => {
+      const before = createdPayments;
+      const checkout = () => service.startReservation(payload("2028-09-03", "2028-09-04"), null, "https://fixture.netlify.app");
+      try {
+        feedEvent = "BEGIN:VEVENT\r\nDTSTART:20280901\r\nDURATION:P3D\r\nEND:VEVENT";
+        await assert.rejects(checkout(), { status: 409 });
+        feedEvent = "BEGIN:VEVENT\r\nDTSTART:20280901\r\nRRULE:FREQ=DAILY\r\nEND:VEVENT";
+        await assert.rejects(checkout(), { status: 503 });
+        assert.equal(createdPayments, before);
+      } finally { feedEvent = ""; }
+    });
+    await t.test("public calendars omit completed stays and preserve current stays and private history", async () => {
+      const { todayInCostaRica, addDays } = await import("../src/lib/date-range");
+      const { getCombinedAvailability } = await import("../src/lib/combined-availability");
+      const today = todayInCostaRica();
+      const past = addDays(today, -2), tomorrow = addDays(today, 1);
+      const id = "00000000-0000-4000-8000-000000000091";
+      try {
+        await sql.query(`INSERT INTO reservations (id,dome,check_in,check_out,guests,guest_name,
+          guest_email,guest_phone,billing_country,status,amount_cents,currency,payment_provider)
+          VALUES ($1,'domo-amplio',$2,$3,1,'Fixture','','','CR','confirmed',0,'USD','test')`, [id, past, today]);
+        feedEvent = "BEGIN:VEVENT\r\nDTSTART:20210101\r\nDTEND:20210102\r\nEND:VEVENT";
+        assert(!(await getCombinedAvailability("domo-amplio", true)).blocked.some((range) => range.end <= today));
+        assert(!ical.parseIcal(await exportIcs()).some((range) => range.end <= today));
+        const history = await manual.adminCalendar("domo-amplio", past, tomorrow, true);
+        assert(history.reservations.some((row) => row.id === id));
+        await sql.query("UPDATE reservations SET check_out=$2 WHERE id=$1", [id, tomorrow]);
+        assert((await getCombinedAvailability("domo-amplio")).blocked.some((range) => range.start === today && range.end === tomorrow));
+        assert(ical.parseIcal(await exportIcs()).some((range) => range.start === past && range.end === tomorrow));
+      } finally {
+        feedEvent = "";
+        await sql.query("DELETE FROM reservations WHERE id=$1", [id]);
+      }
     });
     await t.test("imported external blocks are not re-exported by this web", async () => {
       feedEvent = "BEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20281001\r\nDTEND;VALUE=DATE:20281002\r\nEND:VEVENT";
@@ -1911,6 +1992,11 @@ test("reservations, payments, iCal and private administration", async (t) => {
         assert(!JSON.stringify(quote).includes("guest"));
         assert.equal((await query("2034-02-30", "2034-03-01")).status, 400);
         assert.equal((await query("2034-01-01", "2035-01-01")).status, 400);
+        assert.equal((await query("2034-01-01", "2034-01-31")).status, 200);
+        const beforeInvalid = executedSql.length;
+        assert.equal((await query("2034-01-01", "2034-02-01")).status, 400);
+        assert.equal((await query("2020-01-01", "2020-01-02")).status, 400);
+        assert.equal(executedSql.length, beforeInvalid);
         assert.equal((await query("2034-02-01", "2034-02-02", "unknown")).status, 404);
         const oldLog = console.error; let log = "";
         console.error = (...args) => { log += JSON.stringify(args); };
@@ -2435,6 +2521,15 @@ test("reservations, payments, iCal and private administration", async (t) => {
         await run(); await run();
         const { rows } = await sql.query<{ count: number }>("SELECT count(*)::int AS count FROM reservations WHERE payment_checked_at IS NOT NULL");
         assert.equal(rows[0].count, ids.length, "Previously checked links must not starve the next records.");
+
+        // A full hourly batch must not displace the first review after closure.
+        await sql.query(`UPDATE reservations SET status='expired', expires_at=now()-interval '3 hours',
+          payment_link_closed_at=now()-interval '3 hours', payment_checked_at=now()-interval '2 hours'`);
+        await sql.query(`UPDATE reservations SET payment_link_closed_at=now(), payment_checked_at=now()-interval '1 second'
+          WHERE id=$1`, [ids.at(-1)]);
+        await run();
+        const firstReview = (await db.getBooking(ids.at(-1)!))!;
+        assert(firstReview.payment_checked_at! >= firstReview.payment_link_closed_at!);
       } finally {
         console.error = oldLog;
         if (savedEnabled === undefined) delete process.env.BOOKING_RECONCILE_ENABLED; else process.env.BOOKING_RECONCILE_ENABLED = savedEnabled;
@@ -2743,10 +2838,15 @@ test("reservations, payments, iCal and private administration", async (t) => {
       });
 
       const sweeps = () => executedSql.filter((statement) => statement.includes("status = 'pending' AND expires_at <= now()")).length;
-      const initial = sweeps();
       const unauthorized = await POST(new Request("https://fixture.netlify.app/api/internal/reconcile", { method: "POST" }));
       assert.equal(unauthorized.status, 404);
       assert.equal(reads, 0);
+      const beforeCorrupt = sweeps();
+      stored = { body: JSON.stringify({ idleUntil: now + 2 * IDLE_RECONCILIATION_MS }), etag: '"invalid"' };
+      await run();
+      assert.equal(sweeps(), beforeCorrupt + 1, "An invalid idle hint must not delay the recovery sweep.");
+      stored = undefined;
+      const initial = sweeps();
       await run();
       assert.equal(sweeps(), initial + 1);
       now += IDLE_RECONCILIATION_MS - 1;
@@ -2776,7 +2876,8 @@ test("reservations, payments, iCal and private administration", async (t) => {
       assert.equal(sweeps(), initial + 7, "Unavailable storage must not stop scheduled reconciliation.");
 
       failRead = false;
-      now = realNow();
+      const tick = 5 * 60 * 1000;
+      now = Math.floor(realNow() / IDLE_RECONCILIATION_MS) * IDLE_RECONCILIATION_MS + tick;
       const abandoned = await service.startReservation(payload("2038-10-01", "2038-10-02"), null, "https://fixture.netlify.app");
       fixtureIds.push(abandoned.id);
       await sql.query(`UPDATE reservations SET status = 'expired', expires_at = now() - interval '1 minute',
@@ -2784,20 +2885,41 @@ test("reservations, payments, iCal and private administration", async (t) => {
       const firstReview = detailCalls;
       await run();
       assert.equal(detailCalls, firstReview + 1, "The first review after closure still checks for a late payment.");
+      const nextReview = JSON.parse(stored!.body).idleUntil;
+      assert.equal(nextReview, now + 11 * tick, "Routine reviews align to a shared UTC hour.");
       const afterReview = executedSql.length;
-      for (let tick = 0; tick < 11; tick++) {
-        now += 5 * 60 * 1000;
+      now += 10 * tick;
+      await run();
+      assert.equal(executedSql.length, afterReview, "A closed link with no authenticated attempt can skip SQL until the shared review.");
+      assert.equal(detailCalls, firstReview + 1);
+
+      const second = await service.startReservation(payload("2038-10-05", "2038-10-06"), null, "https://fixture.netlify.app");
+      fixtureIds.push(second.id);
+      await sql.query(`UPDATE reservations SET status='expired', expires_at=now()-interval '1 minute',
+        payment_link_closed_at=now()-interval '30 seconds' WHERE id=$1`, [second.id]);
+      await run();
+      assert.equal(detailCalls, firstReview + 2, "Only the newly closed link needs its first review.");
+      assert.equal(JSON.parse(stored!.body).idleUntil, nextReview);
+      now = nextReview;
+      await run();
+      assert.equal(detailCalls, firstReview + 4, "Links checked at :05 and :55 are reviewed together at :00.");
+      const batchEnd = executedSql.length;
+      for (let index = 0; index < 11; index++) {
+        now += tick;
         await run();
       }
-      assert.equal(executedSql.length, afterReview, "A closed link with no authenticated attempt must leave the intervening ticks free of SQL.");
-      assert.equal(detailCalls, firstReview + 1);
-      const nextReview = JSON.parse(stored!.body).idleUntil;
-      now = nextReview;
-      await sql.query("UPDATE reservations SET payment_checked_at = now() - interval '1 hour' WHERE id = $1", [abandoned.id]);
+      assert.equal(executedSql.length, batchEnd, "The intervening ticks must not wake PostgreSQL.");
+      now += tick;
+      const processingLink = links.get((await db.getBooking(second.id))!.payment_link_id!)!;
+      processingLink.processing = true;
       await run();
-      assert.equal(detailCalls, firstReview + 2, "The hourly check still runs.");
+      assert.equal(detailCalls, firstReview + 6, "Both links stay on the hourly schedule.");
+      now += tick;
+      await run();
+      assert.equal(detailCalls, firstReview + 7, "An authenticated attempt immediately returns to five-minute checks.");
+      await sql.query("DELETE FROM reservations WHERE id = $1", [second.id]);
 
-      now = realNow();
+      await run();
       const newBooking = await service.startReservation(payload("2038-10-03", "2038-10-04"), null, "https://fixture.netlify.app");
       fixtureIds.push(newBooking.id);
       links.get((await db.getBooking(newBooking.id))!.payment_link_id!)!.approved = true;
@@ -2835,6 +2957,103 @@ test("reservations, payments, iCal and private administration", async (t) => {
       assert.equal(emailCalls, beforeMail + 2, "The guest email remains queued and recovers when Gmail responds.");
       assert((await db.getBooking(newBooking.id))!.confirmation_email_sent_at);
     });
+
+    await t.test("confirmation uses the actual time after waiting for a lock, not transaction start", async () => {
+      const booking = await service.startReservation(payload("2041-03-01", "2041-03-02"), null, "https://fixture.netlify.app");
+      await sql.exec("BEGIN");
+      try {
+        // Model a transaction started before the hold elapsed.
+        await sql.exec("SELECT pg_sleep(0.02)");
+        await sql.query("UPDATE reservations SET expires_at = clock_timestamp() WHERE id = $1", [booking.id]);
+        assert.equal(await db.confirmBooking(booking.id), null);
+      } finally {
+        await sql.exec("ROLLBACK");
+        await db.expireBooking(booking.id);
+      }
+    });
+    await t.test("demo challenge keys and invalid verification responses fail before database access", async subtest => {
+      const before = executedSql.length;
+      const checkout = () => service.startReservation(payload("2041-04-01", "2041-04-02"), null, "https://fixture.netlify.app");
+      for (const [key, demo] of [["TURNSTILE_SECRET_KEY", "1x0000000000000000000000000000000AA"],
+        ["NEXT_PUBLIC_TURNSTILE_SITE_KEY", "1x00000000000000000000AA"]]) {
+        const original = process.env[key]!;
+        try {
+          process.env[key] = demo;
+          await assert.rejects(checkout(), { status: 503 });
+        } finally { process.env[key] = original; }
+      }
+      const valid = { success: true, action: "booking", hostname: "fixture.netlify.app" };
+      let reply: unknown;
+      subtest.mock.method(globalThis, "fetch", async (input: URL | string, init?: RequestInit) => {
+        assert.equal(new URL(input).hostname, "challenges.cloudflare.com");
+        assert.equal(init?.redirect, "error");
+        return Response.json(reply);
+      });
+      for (const change of [{ success: "false" }, { success: false }, { action: "other" }, { hostname: "unrelated.invalid" }]) {
+        reply = { ...valid, ...change };
+        await assert.rejects(checkout(), { status: 400 });
+      }
+      assert.equal(executedSql.length, before);
+    });
+
+    await t.test("checkout withholds and closes a link if cancellation or its deadline wins during creation", async subtest => {
+      const { POST } = await import("../src/app/api/reservations/route");
+      const { cancelLocalReservation } = await import("../src/lib/admin-cancellation");
+      const simulatedFetch = globalThis.fetch;
+      const beforeMail = emailCalls;
+      let cancel = true;
+      let bookingId = "";
+      subtest.mock.method(globalThis, "fetch", async (input: URL | string, init?: RequestInit) => {
+        const response = await simulatedFetch(input, init);
+        if (String(input).endsWith("/createLinkPayment")) {
+          const { reference } = JSON.parse(String(init?.body));
+          bookingId = (await sql.query<{ id: string }>("SELECT id FROM reservations WHERE payment_reference = $1", [reference])).rows[0].id;
+          if (cancel) {
+            await cancelLocalReservation(bookingId, { dome: "domo-amplio", reason: "Cambio de fechas",
+              acknowledged: true, acknowledgeNoRefund: true }, "owner");
+          } else {
+            await sql.query("UPDATE reservations SET payment_link_expires_at = now() - interval '1 second' WHERE id = $1", [bookingId]);
+          }
+        }
+        return response;
+      });
+      for (const expected of ["cancelled", "expired"]) {
+        cancel = expected === "cancelled";
+        const beforeClose = closedLinks;
+        const response = await POST(new Request("https://fixture.netlify.app/api/reservations", {
+          method: "POST", headers: { origin: "https://fixture.netlify.app" },
+          body: JSON.stringify(payload("2041-01-01", "2041-01-02")),
+        }));
+        assert.equal(response.status, 409);
+        assert.equal((await response.json()).paymentUrl, undefined);
+        const booking = (await db.getBooking(bookingId))!;
+        assert.equal(booking.status, expected);
+        assert(booking.payment_link_id && booking.payment_link_closed_at);
+        assert.equal(closedLinks, beforeClose + 1);
+        assert.equal((await sql.query("SELECT night FROM reservation_nights WHERE reservation_id = $1", [bookingId])).rows.length, 0);
+      }
+      assert.equal(emailCalls, beforeMail);
+    });
+
+    await t.test("a rejected Tilopay token is discarded without replaying payment creation", async subtest => {
+      const simulatedFetch = globalThis.fetch;
+      let requests = 0;
+      subtest.mock.method(globalThis, "fetch", async (input: URL | string, init?: RequestInit) => {
+        if (new URL(input).hostname === "app.tilopay.com") {
+          assert.equal(init?.redirect, "error");
+          if (String(input).endsWith("/createLinkPayment") && ++requests === 1) return new Response(null, { status: 401 });
+        }
+        return simulatedFetch(input, init);
+      });
+      const checkout = () => service.startReservation(payload("2041-02-01", "2041-02-02"), null, "https://fixture.netlify.app");
+      await assert.rejects(checkout(), { stage: "tilopay_link", upstreamStatus: 401 });
+      assert.equal(requests, 1);
+      const beforeLogin = loginCalls;
+      assert.equal((await checkout()).status, "pending");
+      assert.equal(loginCalls, beforeLogin + 1);
+      assert.equal(requests, 2);
+    });
+
 
     await t.test("arrival instructions use the correct dome, escape credentials and avoid repeating the lock suffix", async () => {
       const { arrivalEmail } = await import("../src/lib/booking-email-content");

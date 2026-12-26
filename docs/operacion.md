@@ -82,7 +82,9 @@ garantizar cuándo responderá Tilopay. El [caso pendiente de validación](READM
 describe el caso del pago en proceso que todavía no aparece en ese detalle.
 
 El respaldo reintenta verificaciones de solicitudes vencidas recientes durante
-siete días; los enlaces antiguos sin resolver pueden seguir requiriendo revisión.
+siete días. Tras la primera revisión de los enlaces cerrados sin intentos
+registrados, los seguimientos se agrupan al inicio de cada hora. Los pagos
+pendientes y los intentos conocidos mantienen el ciclo de cinco minutos.
 Los avisos de pago se muestran para el domo aunque no pertenezcan al mes elegido.
 Si la web tiene registrado un cierre confirmado y no hay intentos conocidos,
 el HTTP 400/404 posterior del detalle se trata como cierre esperado, sin aviso de
@@ -140,8 +142,8 @@ puede ser correcto; un error de base no debe confundirse con fechas libres.
 
 ## Correo de llegada
 
-En **Correo de llegada · Ingreso, Wi-Fi y Netflix**, guarda la clave de ingreso, el nombre
-de red y la contraseña de Wi-Fi de cada domo. Si ambos comparten red, ingresa los
+En **Correo de llegada · Ingreso, Wi-Fi y Netflix**, abre **Configurar ingreso, Wi-Fi y Netflix** en cada domo y guarda la clave de ingreso, el nombre
+de red y la contraseña de Wi-Fi. Si ambos comparten red, ingresa los
 mismos datos de Wi-Fi en ambos. Al actualizar, completa solo los campos que cambian.
 El panel muestra la última actualización y mantiene ocultos los valores guardados.
 
@@ -150,8 +152,8 @@ usuario y la contraseña en cada domo que ofrezca el servicio y pulsa **Guardar*
 Los campos vacíos conservan los valores anteriores. Para retirar la cuenta, marca
 **Eliminar los datos de Netflix de este domo al guardar** y guarda los cambios.
 
-Para comprobar el mensaje, guarda los datos del domo, pulsa **Enviar prueba** y
-confirma. Gmail recibe la solicitud de envío a la cuenta del propietario
+Para comprobar el mensaje, pulsa **Enviar correo de prueba** debajo del nombre del domo y
+elige **Sí, enviar prueba**. Gmail recibe la solicitud de envío a la cuenta del propietario
 (`SMTP_USER`) con el asunto **[PRUEBA] Tu llegada a Macas Moon** seguido del domo.
 Incluye las claves reales guardadas y una noche de ejemplo desde pasado mañana.
 No crea reservas ni cambia los envíos programados. Comprueba la recepción en

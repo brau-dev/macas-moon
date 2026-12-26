@@ -20,6 +20,6 @@ export default async function AdminPage() {
     freeTest: process.env.NEXT_PUBLIC_BOOKING_TEST_MODE === "true",
     environment: process.env.TILOPAY_EXPECTED_ENVIRONMENT ?? "Sin definir", missing: missingCheckoutConfig(),
     emailMissing }}
-    arrival={<AdminArrival domes={domes} {...await arrivalStatus()} enabled={enabled} />}
+    arrival={<AdminArrival domes={domes} {...await arrivalStatus()} enabled={enabled} emailReady={!emailMissing.length} />}
     domes={domes} siteOrigin={getSiteOrigin()} />;
 }

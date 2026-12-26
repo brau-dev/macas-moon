@@ -277,7 +277,7 @@ export function AdminDashboard({ domes, checkout, siteOrigin, arrival }: { domes
         <AdminCalendarLegend />
         <p className="mt-2 text-xs text-muted">{priceMode ? "Pulsa la primera y la última noche para cambiar el precio de todo el rango. Para una sola noche basta un clic." : "Pulsa una fecha ocupada para consultar sus detalles y liberar fechas de esta web."}</p>
       </section>
-      {priceMode ? <form onSubmit={(event) => { event.preventDefault(); savePrice(); }} className="space-y-4 rounded-2xl border border-border bg-warm-white p-5">
+      {priceMode ? <form method="post" onSubmit={(event) => { event.preventDefault(); savePrice(); }} className="space-y-4 rounded-2xl border border-border bg-warm-white p-5">
         <h2 className="font-serif text-xl">Precio de las noches</h2>
         <p className="text-sm font-medium text-olive-800">{selectedDome?.name}</p>
         <p className="text-sm text-muted">Precio base: {calendar?.pricing ? money(calendar.pricing.basePriceCents) : "sin configurar"} por noche. Tú eliges las tarifas; no hay ajustes automáticos.</p>
@@ -296,7 +296,7 @@ export function AdminDashboard({ domes, checkout, siteOrigin, arrival }: { domes
         <button disabled={busy || !priceRangeReady || !nightPrice} className="w-full rounded-xl bg-olive-700 p-3 text-sm font-semibold text-white disabled:opacity-50">{busy ? "Guardando…" : "Aplicar precio a las noches seleccionadas"}</button>
         <button type="button" disabled={busy || !priceRangeReady} className={cn(actionClass, "w-full")} onClick={() => savePrice(true)}>Restablecer precio base en este rango</button>
         <p className="text-xs text-muted">Solo cambia los precios de esta web. No modifica reservas ni enlaces de pago ya creados. Airbnb y Expedia mantienen sus propias tarifas.</p>
-      </form> : <form onSubmit={block} className="space-y-4 rounded-2xl border border-border bg-warm-white p-5">
+      </form> : <form method="post" onSubmit={block} className="space-y-4 rounded-2xl border border-border bg-warm-white p-5">
         <h2 className="font-serif text-xl">Bloquear noches manualmente</h2>
         <p className="text-sm font-medium text-olive-800">{selectedDome?.name}</p>
         {!canBlock ? <p className="text-sm text-amber-900">Para crear bloqueos, este domo debe estar habilitado y sus calendarios de Airbnb y Expedia deben poder verificarse.</p> : null}

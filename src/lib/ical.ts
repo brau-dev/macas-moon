@@ -1,4 +1,5 @@
 import "server-only";
+import { addDays } from "@/lib/date-range";
 import { readBoundedText } from "@/lib/request-body";
 import type { AvailabilityResponse, OccupiedRange } from "@/lib/availability-types";
 
@@ -23,59 +24,91 @@ function isoDate(raw: string) {
   return iso;
 }
 
-function addDay(iso: string) {
-  const date = new Date(`${iso}T00:00:00Z`);
-  date.setUTCDate(date.getUTCDate() + 1);
-  return date.toISOString().slice(0, 10);
-}
+type Property = { key: string; value: string };
+const eventFields = new Set(["DTSTART", "DTEND", "DURATION", "STATUS", "TRANSP"]);
+const recurrenceFields = new Set(["RRULE", "RDATE", "EXRULE", "EXDATE", "RECURRENCE-ID"]);
 
-function dateFromProperty(property: string, value: string) {
-  const date = isoDate(value.slice(0, 8));
-  if (!value.includes("T")) return date;
+function dateFromProperty({ key, value }: Property) {
   // OTA exports normally use all-day dates. For timed events, use the date part
   // supplied by the source so their booking dates remain stable.
-  if (!/^\d{8}T\d{6}Z?$/.test(value)) throw new Error("Unsupported iCal date");
-  if (property.includes("VALUE=DATE")) throw new Error("Invalid iCal date type");
-  return date;
+  const type = /;VALUE=([^;]+)/.exec(key)?.[1];
+  const timed = /^\d{8}T(?:[01]\d|2[0-3])[0-5]\d[0-5]\dZ?$/.test(value);
+  if (type && type !== (timed ? "DATE-TIME" : "DATE")) throw new Error("Invalid iCal date type");
+  return { date: isoDate(timed ? value.slice(0, 8) : value), timed };
+}
+
+function eventRange(event: Record<string, Property>): OccupiedRange {
+  if (!event.DTSTART) throw new Error("iCal event without start date");
+  const { date: start, timed } = dateFromProperty(event.DTSTART);
+  if (event.DTEND) {
+    const { date: end, timed: endTimed } = dateFromProperty(event.DTEND);
+    if (event.DURATION || timed !== endTimed || event.DTEND.value.endsWith("Z") !== event.DTSTART.value.endsWith("Z") ||
+        event.DTEND.value <= event.DTSTART.value) {
+      throw new Error("Invalid iCal interval");
+    }
+    // A timed closure within one day must not disappear from a nightly calendar.
+    if (end > start) return { start, end };
+  }
+  let days = 1;
+  if (event.DURATION) {
+    const duration = /^\+?P(\d+)([DW])$/.exec(event.DURATION.value);
+    if (!duration) throw new Error("Unsupported iCal duration");
+    days = Number(duration[1]) * (duration[2] === "W" ? 7 : 1);
+    if (!Number.isSafeInteger(days) || days < 1) throw new Error("Invalid iCal duration");
+  }
+  const end = addDays(start, days);
+  if (end <= start) throw new Error("Invalid iCal end date");
+  return { start, end };
 }
 
 export function parseIcal(text: string): OccupiedRange[] {
-  if (!text.includes("BEGIN:VCALENDAR") || !text.includes("END:VCALENDAR")) throw new Error("Invalid iCal calendar");
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
-  const unfolded: string[] = [];
-  for (const line of lines) {
-    if (/^[ \t]/.test(line) && unfolded.length) unfolded[unfolded.length - 1] += line.slice(1);
-    else unfolded.push(line);
+  const lines = text.replace(/^\uFEFF/, "").replace(/\r?\n[ \t]/g, "").split(/\r?\n/).filter(Boolean);
+  if (lines.shift()?.toUpperCase() !== "BEGIN:VCALENDAR" || lines.pop()?.toUpperCase() !== "END:VCALENDAR") {
+    throw new Error("Invalid iCal calendar");
   }
 
   const ranges: OccupiedRange[] = [];
-  let event: Record<string, { key: string; value: string }> | null = null;
-  for (const line of unfolded) {
-    if (line === "BEGIN:VEVENT") { event = {}; continue; }
-    if (line === "END:VEVENT") {
-      if (event && event.STATUS?.value !== "CANCELLED" && event.TRANSP?.value !== "TRANSPARENT") {
-        if (!event.DTSTART) throw new Error("iCal event without start date");
-        const start = dateFromProperty(event.DTSTART.key, event.DTSTART.value);
-        const end = event.DTEND
-          ? dateFromProperty(event.DTEND.key, event.DTEND.value)
-          : addDay(start);
-        if (end > start) ranges.push({ start, end });
-      }
-      event = null;
-      continue;
-    }
-    if (!event) continue;
+  const components: string[] = [];
+  let event: Record<string, Property> = {};
+  let recurring = false;
+  for (const line of lines) {
     const separator = line.indexOf(":");
-    if (separator < 0) continue;
+    if (separator < 1) throw new Error("Invalid iCal property");
     const key = line.slice(0, separator).toUpperCase();
     const name = key.split(";")[0];
-    event[name] = { key, value: line.slice(separator + 1).trim().toUpperCase() };
+    if (!/^[A-Z0-9-]+$/.test(name)) throw new Error("Invalid iCal property name");
+    const parent = components.at(-1);
+    if (!parent && (eventFields.has(name) || recurrenceFields.has(name))) throw new Error("Misplaced iCal property");
+    if (name === "BEGIN") {
+      const component = line.slice(separator + 1).toUpperCase();
+      const supported = !parent ? component === "VEVENT" || component === "VTIMEZONE"
+        : (parent === "VEVENT" && component === "VALARM") ||
+          (parent === "VTIMEZONE" && (component === "STANDARD" || component === "DAYLIGHT"));
+      if (!supported) throw new Error("Unsupported iCal component");
+      components.push(component);
+      if (component === "VEVENT") {
+        event = {};
+        recurring = false;
+      }
+    } else if (name === "END") {
+      if (components.pop() !== line.slice(separator + 1).toUpperCase()) throw new Error("Mismatched iCal component");
+      if (parent === "VEVENT" && event.STATUS?.value !== "CANCELLED" && event.TRANSP?.value !== "TRANSPARENT") {
+        // Accepting just DTSTART could sell a later occurrence of a recurring stay.
+        if (recurring) throw new Error("Unsupported iCal recurrence");
+        ranges.push(eventRange(event));
+      }
+    } else if (parent === "VEVENT") {
+      if (recurrenceFields.has(name)) recurring = true;
+      if (!eventFields.has(name)) continue;
+      if (event[name]) throw new Error("Duplicate iCal property");
+      event[name] = { key, value: line.slice(separator + 1).trim().toUpperCase() };
+    }
   }
-  if (event) throw new Error("Incomplete iCal event");
+  if (components.length) throw new Error("Incomplete iCal component");
   return ranges;
 }
 
-function mergeRanges(ranges: OccupiedRange[]) {
+export function mergeRanges(ranges: OccupiedRange[]) {
   const sorted = ranges.sort((a, b) => a.start.localeCompare(b.start));
   const merged: OccupiedRange[] = [];
   for (const range of sorted) {
@@ -95,7 +128,7 @@ async function readCalendar(rawUrl: string) {
     signal: AbortSignal.timeout(8000),
     headers: { Accept: "text/calendar" },
   });
-  if (!response.ok || Number(response.headers.get("content-length")) > MAX_BYTES) {
+  if (response.status !== 200 || Number(response.headers.get("content-length")) > MAX_BYTES) {
     throw new Error("Calendar unavailable");
   }
   const body = await readBoundedText(response.body, MAX_BYTES);

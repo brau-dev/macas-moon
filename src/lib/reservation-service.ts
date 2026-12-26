@@ -38,17 +38,23 @@ function validate(input: unknown): BookingInput {
   const checkIn = clean(value.checkIn, 10);
   const checkOut = clean(value.checkOut, 10);
   validateStay(checkIn, checkOut);
-  const guests = Number(value.guests);
-  if (!Number.isInteger(guests) || guests < 1 || guests > selected.capacity) {
+  const guests = value.guests;
+  if (typeof guests !== "number" || !Number.isInteger(guests) || guests < 1 || guests > selected.capacity) {
     throw new BookingError("Número de huéspedes inválido.", 400);
   }
+  const name = clean(value.name, 100);
+  const phone = clean(value.phone, 25);
   const email = clean(value.email, 254);
+  if (/\p{Cc}/u.test(name + email)) throw new BookingError("Nombre o correo inválido.", 400);
+  if (!/^\+?[0-9 ().-]+$/.test(phone) || !/^\d{6,15}$/.test(phone.replace(/\D/g, ""))) {
+    throw new BookingError("Revisa el número de teléfono y el código de país.", 400);
+  }
   if (!/^[^\s<>@,;]+@[^\s<>@,;]+\.[^\s<>@,;]+$/.test(email)) throw new BookingError("Correo inválido.", 400);
   const country = clean(value.country, 2).toUpperCase();
   if (!isResidenceCountry(country)) throw new BookingError("País de residencia inválido.", 400);
   return {
     dome, checkIn, checkOut, guests,
-    name: clean(value.name, 100), email, phone: clean(value.phone, 25),
+    name, email, phone,
     country,
   };
 }
@@ -70,19 +76,22 @@ export async function startReservation(raw: unknown, testSecret: string | null, 
   }
   const input = validate(raw);
   if (!isDomeActive(input.dome)) throw new BookingError("Este domo no admite reservas en línea actualmente.", 503);
+  const currency = process.env.BOOKING_CURRENCY;
+  if (!currency || !/^[A-Z]{3}$/.test(currency)) throw new BookingError("Moneda no configurada.", 503);
+  const amount = (raw as Record<string, unknown>).expectedAmountCents;
+  if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount <= 0) {
+    throw new BookingError("Revisa el precio de la estadía antes de continuar.", 400);
+  }
+  if ((raw as Record<string, unknown>).expectedCurrency !== currency) {
+    throw new BookingError("La moneda de la tarifa cambió. Revisa el total actualizado antes de continuar.", 409);
+  }
   if (!test) await checkoutStep("security", () => verifyBookingChallenge((raw as Record<string, unknown>).turnstileToken));
   const availability = await checkoutStep("availability", () => getCombinedAvailability(input.dome, true));
   if (availability.status !== "ready") throw new BookingError("No se pudo verificar toda la disponibilidad. Intenta más tarde.", 503);
   if (overlapsBlocked(input.checkIn, input.checkOut, availability.blocked)) {
     throw new BookingError("Estas fechas ya están ocupadas.", 409);
   }
-  const currency = process.env.BOOKING_CURRENCY;
-  if (!currency || !/^[A-Z]{3}$/.test(currency)) throw new BookingError("Moneda no configurada.", 503);
   const id = randomUUID();
-  const amount = (raw as Record<string, unknown>).expectedAmountCents;
-  if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount <= 0) {
-    throw new BookingError("Revisa el precio de la estadía antes de continuar.", 400);
-  }
   const booking: NewBooking = {
     id, dome: input.dome, check_in: input.checkIn, check_out: input.checkOut,
     guests: input.guests, guest_name: input.name, guest_email: input.email,
